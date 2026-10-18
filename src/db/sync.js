@@ -17,7 +17,7 @@ const { getClaudePricing, getOpenAIPricing, pricingSignature } = require('../com
 const { costConfidence, CONFIDENCE_SQL } = require('../compute/confidence');
 const log = require('../utils/logger');
 
-const PARSER_VERSION = 9; // bump to force a full re-sync when parsing logic changes
+const PARSER_VERSION = 10; // bump to force a full re-sync when parsing logic changes
 const ALL_SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
 const COST_SIGNATURE_KEY = 'cost_signature';
 const MAX_REPORTED_FAILURES = 20;
@@ -73,25 +73,29 @@ function analyzeCacheBreaks(calls) {
 /**
  * Price one normalized call for its source. Sets `cost`, `credits`, and `costStatus`.
  *  - Copilot: premium-request AI credits (copilotUsageNanoAiu). USD = aiu/1e11,
- *    credits = aiu/1e9. Calls without it are unpriced (we never guess).
+ *    credits = aiu/1e9. A recorded value (including 0) is billed; calls from logs that
+ *    predate the field are unpriced (we never guess).
  *  - OpenCode: the per-message cost OpenCode recorded (provider list price) -> estimate;
  *    a recorded $0 is indistinguishable from "unknown", so it is unpriced.
  *  - Claude Code / Codex: API-equivalent estimate from the bundled tables; models that
  *    are not explicitly listed are unpriced.
+ * A call that used no tokens at all (e.g. an aborted or failed request) certainly cost
+ * nothing, so it never counts as unpriced.
  */
 function priceCall(source, call, config = {}) {
+  const noTokens = !((call.inputFresh || 0) + (call.cacheRead || 0) + (call.cacheWrite || 0) + (call.output || 0));
   call.credits = (call.aiu || 0) / 1e9;
   if (source === 'copilot') {
-    const billed = call.aiu > 0;
-    call.cost = billed ? call.aiu / 1e11 : 0;
-    call.costStatus = billed ? 'billed' : 'unpriced';
+    const metered = typeof call.aiu === 'number' && call.aiu >= 0;
+    call.cost = metered ? call.aiu / 1e11 : 0;
+    call.costStatus = metered || noTokens ? 'billed' : 'unpriced';
   } else if (source === 'opencode') {
     call.cost = call.cost > 0 ? call.cost : 0;
-    call.costStatus = call.cost > 0 ? 'estimate' : 'unpriced';
+    call.costStatus = call.cost > 0 || noTokens ? 'estimate' : 'unpriced';
   } else {
     const pricing = source === 'codex' ? getOpenAIPricing(call.model) : getClaudePricing(call.model);
     call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
-    call.costStatus = pricing ? 'estimate' : 'unpriced';
+    call.costStatus = pricing || noTokens ? 'estimate' : 'unpriced';
   }
   return call;
 }

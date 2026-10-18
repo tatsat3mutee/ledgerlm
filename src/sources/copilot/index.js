@@ -119,7 +119,9 @@ function parse(mainJsonlPath) {
       cacheRead: cached,
       cacheWrite: 0,
       output: a.outputTokens || 0,
-      aiu: a.copilotUsageNanoAiu || 0, // nano-AI-units; credits = aiu/1e9, USD = aiu/1e11
+      // nano-AI-units (credits = aiu/1e9, USD = aiu/1e11). null when the log predates the
+      // field; an explicit 0 is a metered $0 (e.g. an included model), not "unknown".
+      aiu: typeof a.copilotUsageNanoAiu === 'number' ? a.copilotUsageNanoAiu : null,
       systemPromptFile: a.systemPromptFile || null, // for cache-break cause (Cache Explorer signal)
       toolsFile: a.toolsFile || null,
       isSubagent: false,

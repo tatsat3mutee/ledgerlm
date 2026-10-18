@@ -84,8 +84,15 @@
       .join('');
   }
   function parseCauses(json) { try { return JSON.parse(json || '{}'); } catch { return {}; } }
+  /** ⚠ only when calls are unpriced: "no price" if none are priced, otherwise a partial-coverage note. */
   function unknownBadge(row) {
-    return row.has_unknown_model ? ' <span class="badge-warn" title="some calls have no reliable price — counted as tokens only">⚠ no price</span>' : '';
+    const unpriced = row.unpriced_calls || 0;
+    if (!unpriced) return '';
+    const calls = row.calls || 0;
+    const pct = calls ? Math.round((unpriced / calls) * 100) : 100;
+    const why = 'counted as tokens only (e.g. logged before Copilot recorded credits, or a model missing from the price table)';
+    if (unpriced >= calls) return ` <span class="badge-warn" title="No reliable price for any call — ${why}">⚠ no price</span>`;
+    return ` <span class="badge-warn" title="${unpriced.toLocaleString()} of ${calls.toLocaleString()} calls have no reliable price — ${why}. Cost shown is a lower bound.">⚠ ${pct < 1 ? '<1' : pct}% unpriced</span>`;
   }
 
   // --- state ---
@@ -504,7 +511,7 @@
       const label = 'Toggle per-model detail for ' + cleanTitle(s.title);
       html += `<tr class="srow ${open ? 'open' : ''}" data-id="${esc(s.session_id)}" tabindex="0" aria-expanded="${open}" aria-label="${esc(label)}">
         <td><span class="src-tag ${srcAbbr(s.source)}">${SRC[s.source] || s.source}</span></td>
-        <td class="title" title="${esc(s.title || '')}">${open ? '▾ ' : '▸ '}${esc(cleanTitle(s.title))}${subBadge(s.has_subagent)}${s.has_unknown_model ? ' <span class="badge-warn" title="some calls have no reliable price">⚠</span>' : ''}</td>
+        <td class="title" title="${esc(s.title || '')}">${open ? '▾ ' : '▸ '}${esc(cleanTitle(s.title))}${subBadge(s.has_subagent)}${s.has_unknown_model ? ` <span class="badge-warn" title="${(s.unpriced_calls || 0).toLocaleString()} of ${(s.calls || 0).toLocaleString()} calls have no reliable price — cost shown is a lower bound">⚠</span>` : ''}</td>
         <td class="ws">${wsChip(s.workspace)}</td>
         <td class="num">${fmtTok(tok)}</td>
         <td class="num"><span class="${cacheClass(hit)}">${hit}%</span></td>

@@ -2,6 +2,13 @@
 
 All notable changes. Versions are `0.x` while in active development.
 
+## 0.10.1
+
+### Fixed
+- **False "⚠ no price" on Copilot models.** Aborted or failed requests (no tokens used) and calls whose `copilotUsageNanoAiu` is an explicit `0` are now treated as a known $0 instead of unpriced, so models billed in credits no longer show the badge.
+- **Clearer badge.** `⚠ no price` now means no call of that model has a reliable price; when only some calls are unpriced (e.g. logged before Copilot recorded credits) the row shows `⚠ N% unpriced` with exact counts in the tooltip.
+- Parser version bump: logs are re-synced once to apply the new classification.
+
 ## 0.10.0
 
 ### Fixed - accuracy

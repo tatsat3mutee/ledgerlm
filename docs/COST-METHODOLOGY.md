@@ -10,7 +10,7 @@ Every LLM call is tagged with a `cost_status` when it is synced:
 |---|---|
 | `billed` | Metered cost — a Copilot call carrying `copilotUsageNanoAiu`. |
 | `estimate` | API list-price figure — Claude Code / Codex priced from the bundled tables, or OpenCode's recorded cost. |
-| `unpriced` | No trustworthy cost — unlisted model, Copilot call without credit data, or OpenCode recording `$0`. Tokens still count. |
+| `unpriced` | No trustworthy cost — unlisted model, Copilot call from a log that predates the credit field, or OpenCode recording `$0`. Tokens still count. Calls that used no tokens at all (aborted/failed requests) are never unpriced: they certainly cost $0. |
 
 Any aggregate (a source card, a session, a model row, the total, an export row) derives its `cost_confidence` from the call counts **inside the selected time window**:
 
@@ -18,7 +18,7 @@ Any aggregate (a source card, a session, a model row, the total, an export row) 
 |---|---|---|
 | `billed` | `$X.XX` | Every call is billed. |
 | `estimate` | `≈$X.XX est` | Every call is priced and at least one is an estimate. You may actually pay a flat subscription; this is "what the same tokens would cost on the API." |
-| `partial` | `$X.XX ≥` (or `≈$X.XX est ≥`) | Some calls are priced and some are unpriced — the figure is a **lower bound**. A `⚠` marks rows with unpriced calls. |
+| `partial` | `$X.XX ≥` (or `≈$X.XX est ≥`) | Some calls are priced and some are unpriced — the figure is a **lower bound**. Model rows show `⚠ N% unpriced`; rows where nothing is priced show `⚠ no price`. |
 | `none` | `—` | No call is priced. Tokens are shown instead. |
 
 > Wrong cost is worse than no cost. We deliberately show `—` or a `≥` lower bound rather than a fabricated number.
@@ -37,7 +37,7 @@ credits = copilotUsageNanoAiu / 1e9
 USD     = copilotUsageNanoAiu / 1e11
 ```
 
-Calls that carry this field → `billed`. Calls without it → `unpriced`, so a session mixing both is `partial` and one with none is `none` (we do **not** fall back to the token prices in `models.json`, which are nominal and undercount badly — an earlier version did, and it reported ~37× too low).
+Calls that carry this field (including an explicit `0`) → `billed`. Calls from logs that predate it → `unpriced`, so a session mixing both is `partial` and one with none is `none` (we do **not** fall back to the token prices in `models.json`, which are nominal and undercount badly — an earlier version did, and it reported ~37× too low). Aborted or failed requests that used no tokens are a known $0.
 
 ### Claude Code — API-equivalent estimate
 Claude Code has no per-token bill. We estimate what the same usage *would* cost on the Anthropic API, from a bundled price table in [`src/sources/claudeCode/pricing.json`](../src/sources/claudeCode/pricing.json):

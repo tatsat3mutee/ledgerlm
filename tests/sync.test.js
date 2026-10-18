@@ -50,9 +50,13 @@ describe('analyzeCacheBreaks', () => {
 describe('priceCall', () => {
   it('classifies each call by how its cost is known', () => {
     expect(priceCall('copilot', { aiu: 5e9 })).toMatchObject({ costStatus: 'billed', credits: 5 });
-    expect(priceCall('copilot', { aiu: 0, model: 'x' })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
+    expect(priceCall('copilot', { aiu: 0, model: 'x', inputFresh: 100 })).toMatchObject({ costStatus: 'billed', cost: 0 });
+    expect(priceCall('copilot', { aiu: null, model: 'x', inputFresh: 100 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
+    // Aborted/failed requests use no tokens: certainly $0, never "unpriced".
+    expect(priceCall('copilot', { aiu: null, model: 'x' })).toMatchObject({ costStatus: 'billed', cost: 0 });
+    expect(priceCall('claudeCode', { model: 'claude-unlisted-9' }).costStatus).toBe('estimate');
     expect(priceCall('opencode', { cost: 0.02 })).toMatchObject({ costStatus: 'estimate', cost: 0.02 });
-    expect(priceCall('opencode', { cost: 0 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
+    expect(priceCall('opencode', { cost: 0, inputFresh: 10 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
     expect(priceCall('claudeCode', { model: 'claude-opus-4-8', inputFresh: 1e6 }).costStatus).toBe('estimate');
     expect(priceCall('codex', { model: 'gpt-9-unknown', inputFresh: 1e6 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
   });

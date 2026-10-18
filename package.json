@@ -2,7 +2,7 @@
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
   "description": "Local token usage and cache analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode. No cloud sync, no telemetry, and no outbound requests.",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",

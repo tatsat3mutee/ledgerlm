@@ -31,7 +31,7 @@ A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, C
 ### Token & cache deep dive
 - **Token breakdown** - fresh input · cached read · cache write · output, as a proportion bar with counts and %.
 - **Cache efficiency**, **tokens served from cache**, **cache writes**, and **cache breaks** (when a warm prompt cache was lost). See [Tokens & cache](docs/TOKENS-AND-CACHE.md).
-- **By-model table** - per-model token split + color-coded cache-hit; `sub` badge for sub-agent calls; `⚠ no price` for models without a reliable price.
+- **By-model table** - per-model token split + color-coded cache-hit; `sub` badge for sub-agent calls; `⚠ no price` / `⚠ N% unpriced` when some calls have no reliable price.
 
 ### Sessions
 - **Latest Session** panel - the most recently active session in the window + per-model mini-table, auto-refreshing.
