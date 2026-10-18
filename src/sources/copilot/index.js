@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getWorkspaceStoragePaths, decodeWorkspacePath } = require('./paths');
+const { aggregateToolEvents } = require('../toolEvents');
 
 const SOURCE = 'copilot';
 
@@ -63,10 +64,10 @@ function readWorkspacePath(wsJsonPath) {
 
 /**
  * Parse a Copilot main.jsonl into normalized calls.
- * @returns {{title:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null}}
+ * @returns {{title:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, toolEvents:Array, toolUsage:Array}}
  */
 function parse(mainJsonlPath) {
-  const result = { title: null, calls: [], models: [], firstTs: null, lastTs: null, toolUsage: [] };
+  const result = { title: null, calls: [], models: [], firstTs: null, lastTs: null, toolEvents: [], toolUsage: [] };
   let content;
   try {
     content = fs.readFileSync(mainJsonlPath, 'utf-8');
@@ -74,18 +75,16 @@ function parse(mainJsonlPath) {
     return result;
   }
   const models = new Set();
-  const usage = new Map(); // 'kind:name' -> {kind,name,calls,errors,totalDurMs,lastTs}
 
   const recordUsage = (kind, name, ev) => {
     if (!name) return;
-    const key = kind + ':' + name;
-    let u = usage.get(key);
-    if (!u) { u = { kind, name, calls: 0, errors: 0, totalDurMs: 0, lastTs: null }; usage.set(key, u); }
-    u.calls += 1;
-    if (ev.status && ev.status !== 'ok') u.errors += 1;
-    if (typeof ev.dur === 'number') u.totalDurMs += ev.dur;
-    const tsSec = ev.ts ? Math.floor(ev.ts / 1000) : null;
-    if (tsSec != null && (u.lastTs == null || tsSec > u.lastTs)) u.lastTs = tsSec;
+    result.toolEvents.push({
+      kind,
+      name: String(name),
+      ts: toSec(ev.ts),
+      isError: !!(ev.status && ev.status !== 'ok'),
+      durMs: typeof ev.dur === 'number' ? ev.dur : null,
+    });
   };
 
   for (const line of content.split('\n')) {
@@ -107,7 +106,7 @@ function parse(mainJsonlPath) {
 
     if (ev.type !== 'llm_request' || !ev.attrs) continue;
     const a = ev.attrs;
-    const tsSec = ev.ts ? Math.floor(ev.ts / 1000) : null;
+    const tsSec = toSec(ev.ts);
     const input = a.inputTokens || 0;
     const cached = a.cachedTokens || 0;
     const model = a.model || 'unknown';
@@ -133,8 +132,12 @@ function parse(mainJsonlPath) {
   }
 
   result.models = [...models];
-  result.toolUsage = [...usage.values()];
+  result.toolUsage = aggregateToolEvents(result.toolEvents);
   return result;
+}
+
+function toSec(ms) {
+  return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null;
 }
 
 function firstText(v) {

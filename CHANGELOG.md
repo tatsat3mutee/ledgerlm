@@ -2,6 +2,34 @@
 
 All notable changes. Versions are `0.x` while in active development.
 
+## 0.10.0
+
+### Fixed - accuracy
+- **One time-window contract everywhere.** Totals, sessions, latest session, per-model tables, cache-break stats, agent/tool usage, and exports are all aggregated from the calls inside the selected window. A session that crosses the window boundary now shows its in-window numbers (with the whole-session size noted) instead of lifetime totals, and exports reconcile exactly with the dashboard.
+- **Cost confidence survives aggregation.** Every call is classified `billed`, `estimate`, or `unpriced`; per-source cards, totals, models, sessions, and exports derive `billed` / `estimate` / `partial` (lower bound, `≥`) / `none` from those counts. Copilot calls without credit data no longer appear as `$0.00`.
+- **Explicit model pricing.** Bundled Anthropic and OpenAI tables now list exact model ids (with long-context tiers and per-model cache rates, verified 2026-10-18 against the official pricing pages) instead of substring "family" matching. Unlisted variants (e.g. `gpt-4o-mini-*`, a future `claude-sonnet-9`) are reported as unpriced rather than borrowing a related model's price.
+- **Changing pricing inputs recalculates history.** Editing `ledgerLM.cacheWriteTtl` or shipping new price tables recalculates stored estimates from stored token counts (no log re-parsing).
+- **Cache-break analysis per conversation stream.** Claude Code sub-agent and sidechain calls are no longer compared against the main conversation, and OpenCode messages are analyzed in chronological order.
+- **Agent/tool usage filters by invocation time.** Tool, skill, hook, and sub-agent invocations are stored individually, so a window counts only invocations inside it. Claude Code tool calls are now counted from every line of a response that is split across several log lines (previously only the first line's tools were counted), tool errors are detected from `tool_result` blocks, and average durations ignore invocations without a reported duration.
+- **`ledgerLM.showEstimatedCost` applies everywhere.** When off, estimates are excluded from the total-cost card, chart cost line, status bar, and budget alerts - not just individual cells.
+
+### Fixed - reliability
+- **Crash-safe persistence.** The database is written to a temp file, fsynced, then atomically renamed; an unreadable database is backed up and rebuilt instead of breaking activation.
+- **Multiple VS Code windows.** A single-writer lock makes one window responsible for syncing; other windows open the data read-only (shown as a `read-only` badge), pick up new snapshots automatically, and take over if the writer closes, crashes, or stops refreshing its heartbeat.
+- **Dashboard available during the first sync.** The panel answers from already-stored data while a long startup sync runs, then refreshes when it finishes.
+- **Honest sync results.** Sync always ends with a completion or error notification (no stuck "Syncing…"), per-session failures are counted and reported with a link to the output channel, and a sync requested while one is running is queued instead of dropped.
+- **Responsive extension host.** Large syncs yield to the event loop and persist on a timer instead of every 10 sessions.
+
+### Changed - dashboard
+- README screenshots refreshed for the new cost labels (`≥` lower bounds, estimates) and dashboard.
+- Sessions are paged, searched, and sorted on the host (no silent 300/500 row cap).
+- Session rows and sort headers are keyboard accessible (Enter/Space, arrow keys); "Open raw log" is a real button and only opens paths LedgerLM recorded.
+- Webview requests time out instead of hanging, stale responses can no longer overwrite a newer filter, and custom date ranges are restored with the rest of the view state.
+- Exports include `cost_confidence`, billed/estimate split, priced/unpriced call counts, in-window first/last call times, and lifetime totals, and neutralize spreadsheet formula injection.
+
+### Upgrade notes
+- The parser version is bumped, so existing logs are re-synced once. Sessions whose source logs were already deleted keep their tokens, costs, and tool counts; their per-call cache-break detail cannot be reconstructed and shows as zero breaks.
+
 ## 0.9.0
 
 ### Added - Codex CLI and OpenCode as sources

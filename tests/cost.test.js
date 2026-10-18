@@ -31,14 +31,43 @@ describe('computeCallCost (Copilot, explicit cache rate)', () => {
   });
 });
 
-describe('getClaudePricing', () => {
-  it('matches families by substring', () => {
-    expect(getClaudePricing('claude-opus-4-8')).toMatchObject({ input: 5, output: 25 });
-    expect(getClaudePricing('claude-haiku-4-5-20251001')).toMatchObject({ input: 1, output: 5 });
-    expect(getClaudePricing('claude-sonnet-4-6')).toMatchObject({ input: 3, output: 15 });
-    expect(getClaudePricing('claude-fable-5')).toMatchObject({ input: 10, output: 50 });
+describe('computeCallCost (explicit tiered rates)', () => {
+  it('uses the table cache-write rate for the configured TTL', () => {
+    const pricing = { input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: 2 };
+    const call = { inputFresh: 0, cacheRead: 0, cacheWrite: 1e6, output: 0 };
+    expect(computeCallCost(call, pricing, { cacheWriteTtl: '5m' })).toBeCloseTo(1.25, 10);
+    expect(computeCallCost(call, pricing, { cacheWriteTtl: '1h' })).toBeCloseTo(2, 10);
   });
-  it('returns null for unknown models', () => {
+
+  it('switches to long-context rates when the whole prompt exceeds the threshold', () => {
+    const haiku = getClaudePricing('claude-haiku-5-5');
+    const small = { inputFresh: 10000, cacheRead: 80000, cacheWrite: 0, output: 1000 };
+    const large = { inputFresh: 10000, cacheRead: 95000, cacheWrite: 0, output: 1000 };
+    expect(computeCallCost(small, haiku)).toBeCloseTo((10000 * 0.1 + 80000 * 0.01 + 1000 * 0.5) / 1e6, 12);
+    expect(computeCallCost(large, haiku)).toBeCloseTo((10000 * 0.5 + 95000 * 0.05 + 1000 * 2.5) / 1e6, 12);
+  });
+});
+
+describe('getClaudePricing', () => {
+  it('matches explicitly listed models across id spellings', () => {
+    expect(getClaudePricing('claude-opus-4-8')).toMatchObject({ model: 'claude-opus-4-8', input: 5, output: 25 });
+    expect(getClaudePricing('claude-haiku-4-5-20251001')).toMatchObject({ model: 'claude-haiku-4-5', input: 1, output: 5 });
+    expect(getClaudePricing('claude-sonnet-4.6')).toMatchObject({ model: 'claude-sonnet-4-6', input: 3, output: 15 });
+    expect(getClaudePricing('claude-fable-5')).toMatchObject({ input: 10, output: 50, cacheRead: 1 });
+    expect(getClaudePricing('us.anthropic.claude-opus-4-1-20250805-v1:0')).toMatchObject({ model: 'claude-opus-4-1', input: 15 });
+    expect(getClaudePricing('claude-sonnet-4-5@20250929').model).toBe('claude-sonnet-4-5');
+    expect(getClaudePricing('claude-sonnet-4-6[1m]').model).toBe('claude-sonnet-4-6');
+  });
+
+  it('keeps versions within a family distinct', () => {
+    expect(getClaudePricing('claude-opus-4-20250514')).toMatchObject({ model: 'claude-opus-4', input: 15 });
+    expect(getClaudePricing('claude-opus-4-5-20251101')).toMatchObject({ model: 'claude-opus-4-5', input: 5 });
+    expect(getClaudePricing('claude-sonnet-5')).toMatchObject({ input: 2, output: 10 });
+  });
+
+  it('returns null for unknown models instead of borrowing a family price', () => {
+    expect(getClaudePricing('claude-sonnet-9')).toBeNull();
+    expect(getClaudePricing('<synthetic>')).toBeNull();
     expect(getClaudePricing('gpt-4o')).toBeNull();
     expect(getClaudePricing('')).toBeNull();
   });

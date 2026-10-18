@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { analyzeCacheBreaks } from '../src/db/sync.js';
+import { analyzeCacheBreaks, priceCall } from '../src/db/sync.js';
 
 describe('analyzeCacheBreaks', () => {
   it('counts fresh input tokens re-sent on cache-break calls by cause', () => {
@@ -29,5 +29,31 @@ describe('analyzeCacheBreaks', () => {
 
     expect(result.total).toBe(1);
     expect(result.tokens).toBe(6000);
+  });
+
+  it('compares calls only within the same conversation stream', () => {
+    const calls = [
+      { stream: 'main', model: 'opus', inputFresh: 200, cacheRead: 9000 },
+      { stream: 'sub:agent-1.jsonl', model: 'haiku', inputFresh: 5000, cacheRead: 0 },
+      { stream: 'sub:agent-1.jsonl', model: 'haiku', inputFresh: 100, cacheRead: 5000 },
+      { stream: 'main', model: 'opus', inputFresh: 300, cacheRead: 9500 },
+      { stream: 'main', model: 'opus', inputFresh: 8000, cacheRead: 0 },
+    ];
+    const result = analyzeCacheBreaks(calls);
+    expect(result.total).toBe(1);
+    expect(result.causes.eviction).toBe(1);
+    expect(calls.map((c) => c.cacheBreak)).toEqual([false, false, false, false, true]);
+    expect(calls[4].cacheBreakCause).toBe('eviction');
+  });
+});
+
+describe('priceCall', () => {
+  it('classifies each call by how its cost is known', () => {
+    expect(priceCall('copilot', { aiu: 5e9 })).toMatchObject({ costStatus: 'billed', credits: 5 });
+    expect(priceCall('copilot', { aiu: 0, model: 'x' })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
+    expect(priceCall('opencode', { cost: 0.02 })).toMatchObject({ costStatus: 'estimate', cost: 0.02 });
+    expect(priceCall('opencode', { cost: 0 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
+    expect(priceCall('claudeCode', { model: 'claude-opus-4-8', inputFresh: 1e6 }).costStatus).toBe('estimate');
+    expect(priceCall('codex', { model: 'gpt-9-unknown', inputFresh: 1e6 })).toMatchObject({ costStatus: 'unpriced', cost: 0 });
   });
 });

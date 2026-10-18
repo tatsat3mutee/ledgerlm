@@ -82,10 +82,11 @@
     const DAILY = [];
     for (let i = 13; i >= 0; i--) {
       const day = new Date((NOW - i * D) * 1000).toISOString().slice(0, 10);
-      DAILY.push({ day, source: 'copilot', tokens: 2e6 + Math.round(Math.random() * 3e7), cost_usd: 2 + Math.random() * 12 });
-      DAILY.push({ day, source: 'claudeCode', tokens: 1e6 + Math.round(Math.random() * 4e7), cost_usd: 1 + Math.random() * 9 });
-      if (i % 3 === 0) DAILY.push({ day, source: 'codex', tokens: Math.round(Math.random() * 6e6), cost_usd: Math.random() * 0.8 });
-      if (i % 2 === 0) DAILY.push({ day, source: 'opencode', tokens: Math.round(Math.random() * 8e6), cost_usd: Math.random() * 2 });
+      const c1 = 2 + Math.random() * 12, c2 = 1 + Math.random() * 9, c3 = Math.random() * 0.8, c4 = Math.random() * 2;
+      DAILY.push({ day, source: 'copilot', tokens: 2e6 + Math.round(Math.random() * 3e7), cost_usd: c1, estimate_usd: 0 });
+      DAILY.push({ day, source: 'claudeCode', tokens: 1e6 + Math.round(Math.random() * 4e7), cost_usd: c2, estimate_usd: c2 });
+      if (i % 3 === 0) DAILY.push({ day, source: 'codex', tokens: Math.round(Math.random() * 6e6), cost_usd: c3, estimate_usd: c3 });
+      if (i % 2 === 0) DAILY.push({ day, source: 'opencode', tokens: Math.round(Math.random() * 8e6), cost_usd: c4, estimate_usd: c4 });
     }
 
     const DASH = {
@@ -103,7 +104,7 @@
           { model: 'gpt-5.4', calls: 5, fresh: 9.4e4, cached: 5.2e5, output: 3.1e3, cost_usd: 0 },
         ],
       },
-      budget: { day: { usd: 34.2, limit: 50 }, week: { usd: 86.9, limit: 75 } },
+      budget: { includeEstimates: true, day: { usd: 34.2, limit: 50, hasEstimates: true }, week: { usd: 86.9, limit: 75, hasEstimates: true } },
       models: MODELS,
       daily: DAILY,
       settings: { showEstimatedCost: true },
@@ -111,6 +112,29 @@
     };
 
     const SESSION_MODELS = { 'cp:37cb5475-cb53-4b85-b70d-45cbec1520a4': DASH.latest.models.map((m) => Object.assign({ cache_write: 0 }, m)) };
+
+    /** Fill the per-call cost-status counts the real host returns, from the mock's confidence. */
+    function norm(r) {
+      const calls = r.calls || r.total_calls || 1;
+      let conf = r.cost_confidence === 'exact' ? 'billed' : r.cost_confidence;
+      if (!conf) conf = r.ai_credits > 0 ? 'billed' : r.is_estimate ? 'estimate' : r.cost_usd > 0 ? 'billed' : 'none';
+      const est = conf === 'estimate' || (conf === 'partial' && r.is_estimate);
+      const priced = conf === 'none' ? 0 : conf === 'partial' ? calls - 1 : calls;
+      return Object.assign(r, {
+        calls,
+        input_tokens: r.input_tokens != null ? r.input_tokens : r.fresh,
+        cache_read_tokens: r.cache_read_tokens != null ? r.cache_read_tokens : r.cached,
+        output_tokens: r.output_tokens != null ? r.output_tokens : r.output,
+        lifetime_calls: calls,
+        cost_confidence: conf,
+        billed_calls: est ? 0 : priced,
+        estimate_calls: est ? priced : 0,
+        unpriced_calls: calls - priced,
+        estimate_usd: est ? (r.cost_usd || 0) : 0,
+        is_estimate: est ? 1 : 0,
+        has_unknown_model: calls - priced > 0 ? 1 : 0,
+      });
+    }
 
     const TOOL_USAGE = [
       { kind: 'tool', name: 'read_file', calls: 412, errors: 2, total_dur_ms: 8600, sessions: 18, last_ts: NOW - 420 },
@@ -135,10 +159,15 @@
           if (!msg || msg.type !== 'rpc:request') return;
           const respond = (result) => window.postMessage({ type: 'rpc:response', id: msg.id, result }, '*');
           switch (msg.method) {
-            case 'getDashboard': return respond(DASH);
-            case 'getSessions': return respond(SESSIONS);
-            case 'getToolUsage': return respond(TOOL_USAGE);
-            case 'getSessionModels': return respond(SESSION_MODELS[msg.params.sessionId] || MODELS.slice(0, 2).map((m) => Object.assign({}, m)));
+            case 'getDashboard': return respond(Object.assign({}, DASH, {
+              totals: DASH.totals.map(norm),
+              models: DASH.models.map(norm),
+              latest: { session: norm(Object.assign({}, DASH.latest.session)), models: DASH.latest.models.map(norm) },
+              status: { readOnly: false, syncing: false },
+            }));
+            case 'getSessions': return respond({ rows: SESSIONS.map((s) => norm(Object.assign({}, s))), total: SESSIONS.length });
+            case 'getToolUsage': return respond(TOOL_USAGE.map((t) => Object.assign({ timed_calls: t.total_dur_ms > 0 ? t.calls : 0 }, t)));
+            case 'getSessionModels': return respond((SESSION_MODELS[msg.params.sessionId] || MODELS.slice(0, 2)).map((m) => norm(Object.assign({}, m))));
             default: return respond(null);
           }
         },
@@ -148,7 +177,7 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>LedgerLM</h1>
+    <h1>LedgerLM <span id="readOnlyBadge" class="badge hidden">read-only</span></h1>
     <div class="controls">
       <select id="windowSel" class="sel" title="Time window">
         <option value="0">All time</option>
@@ -218,7 +247,7 @@
       <span><i class="dot cp"></i> Copilot</span>
       <span><i class="dot cx"></i> Codex</span>
       <span><i class="dot oc"></i> OpenCode</span>
-      <span class="muted">bars = tokens/day, line = cost/day</span>
+      <span class="muted" id="chartNote">bars = tokens/day, line = cost/day</span>
     </div>
   </section>
   </div>
@@ -247,6 +276,11 @@
       <th data-sort="cost_usd" class="num">Cost</th>
       <th data-sort="when">When</th>
     </tr></thead><tbody></tbody></table>
+    <div id="pager" class="pager hidden">
+      <button id="prevPage" class="btn" type="button">← Previous</button>
+      <span id="pageInfo" class="muted"></span>
+      <button id="nextPage" class="btn" type="button">Next →</button>
+    </div>
   </section>
   </div>
 
@@ -275,8 +309,9 @@
   <footer class="foot">
     <span class="foot-item"><span class="key">$X</span> billed (Copilot credits)</span>
     <span class="foot-item"><span class="key">≈ est</span> Claude Code / Codex / OpenCode estimate</span>
-    <span class="foot-item"><span class="key">≥</span> floor (partial credit data)</span>
+    <span class="foot-item"><span class="key">≥</span> lower bound (some calls unpriced or estimates hidden)</span>
     <span class="foot-item"><span class="key">—</span> no reliable cost → tokens shown</span>
+    <span class="foot-item"><span class="key">⚠</span> some calls have no price</span>
     <span class="foot-item muted">All data read locally · nothing leaves your machine</span>
   </footer>
 

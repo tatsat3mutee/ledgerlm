@@ -41,6 +41,14 @@ describe('copilot.parse', () => {
     expect(byKey['subagent:Explore'].calls).toBe(1);
     expect(byKey['subagent:title']).toBeUndefined(); // internal title generation is excluded
   });
+
+  it('emits one timestamped event per invocation', () => {
+    const reads = parsed.toolEvents.filter((e) => e.name === 'read_file');
+    expect(reads).toEqual([
+      { kind: 'tool', name: 'read_file', ts: 1777293740, isError: false, durMs: 12 },
+      { kind: 'tool', name: 'read_file', ts: 1777293745, isError: true, durMs: 30 },
+    ]);
+  });
 });
 
 describe('copilot.loadPricing', () => {

@@ -10,9 +10,9 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>LedgerLM</h1>
+    <h1>LedgerLM <span id="readOnlyBadge" class="badge hidden" title="Another VS Code window keeps the data in sync; this window shows its latest results.">read-only</span></h1>
     <div class="controls">
-      <select id="windowSel" class="sel" title="Time window">
+      <select id="windowSel" class="sel" title="Time window" aria-label="Time window">
         <option value="0">All time</option>
         <option value="1">Last 1h</option>
         <option value="3">Last 3h</option>
@@ -24,11 +24,11 @@
         <option value="custom">Custom…</option>
       </select>
       <span id="customRange" class="custom-range hidden">
-        <input type="date" id="fromDate" class="sel" />
+        <input type="date" id="fromDate" class="sel" aria-label="From date" />
         <span class="muted">→</span>
-        <input type="date" id="toDate" class="sel" />
+        <input type="date" id="toDate" class="sel" aria-label="To date" />
       </span>
-      <select id="sourceSel" class="sel" title="Source">
+      <select id="sourceSel" class="sel" title="Source" aria-label="Source">
         <option value="">All sources</option>
         <option value="claudeCode">Claude Code</option>
         <option value="copilot">Copilot</option>
@@ -41,13 +41,13 @@
     </div>
   </header>
 
-  <div id="status" class="status hidden"></div>
+  <div id="status" class="status hidden" role="status" aria-live="polite"></div>
 
-  <nav class="tabs" id="tabs">
-    <button data-tab="overview" class="active">Overview</button>
-    <button data-tab="sessions">Sessions</button>
-    <button data-tab="models">Models</button>
-    <button data-tab="agents">Agents &amp; Tools</button>
+  <nav class="tabs" id="tabs" role="tablist">
+    <button data-tab="overview" class="active" role="tab" aria-selected="true">Overview</button>
+    <button data-tab="sessions" role="tab" aria-selected="false">Sessions</button>
+    <button data-tab="models" role="tab" aria-selected="false">Models</button>
+    <button data-tab="agents" role="tab" aria-selected="false">Agents &amp; Tools</button>
   </nav>
 
   <div class="tab-page" id="page-overview">
@@ -80,7 +80,7 @@
       <span><i class="dot cp"></i> Copilot</span>
       <span><i class="dot cx"></i> Codex</span>
       <span><i class="dot oc"></i> OpenCode</span>
-      <span class="muted">bars = tokens/day, line = cost/day</span>
+      <span class="muted" id="chartNote">bars = tokens/day, line = cost/day</span>
     </div>
   </section>
   </div>
@@ -98,17 +98,22 @@
 
   <div class="tab-page hidden" id="page-sessions">
   <section class="panel">
-    <h2>Sessions <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">— click a row for per-model detail</span></h2>
-    <input id="search" class="search" type="text" placeholder="Filter by title or workspace…" />
+    <h2>Sessions <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">— click or press Enter on a row for per-model detail</span></h2>
+    <input id="search" class="search" type="text" placeholder="Filter by title or workspace…" aria-label="Filter sessions by title or workspace" />
     <table id="sessionsTable"><thead><tr>
-      <th data-sort="source">Source</th>
-      <th data-sort="title">Title</th>
-      <th data-sort="workspace">Workspace</th>
-      <th data-sort="tokens" class="num">Tokens</th>
-      <th data-sort="cache" class="num">Cache&nbsp;hit</th>
-      <th data-sort="cost_usd" class="num">Cost</th>
-      <th data-sort="when">When</th>
+      <th data-sort="source" tabindex="0" aria-sort="none">Source</th>
+      <th data-sort="title" tabindex="0" aria-sort="none">Title</th>
+      <th data-sort="workspace" tabindex="0" aria-sort="none">Workspace</th>
+      <th data-sort="tokens" class="num" tabindex="0" aria-sort="none">Tokens</th>
+      <th data-sort="cache" class="num" tabindex="0" aria-sort="none">Cache&nbsp;hit</th>
+      <th data-sort="cost_usd" class="num" tabindex="0" aria-sort="none">Cost</th>
+      <th data-sort="when" tabindex="0" aria-sort="none">When</th>
     </tr></thead><tbody></tbody></table>
+    <div id="pager" class="pager hidden">
+      <button id="prevPage" class="btn" type="button">← Previous</button>
+      <span id="pageInfo" class="muted"></span>
+      <button id="nextPage" class="btn" type="button">Next →</button>
+    </div>
   </section>
   </div>
 
@@ -137,8 +142,9 @@
   <footer class="foot">
     <span class="foot-item"><span class="key">$X</span> billed (Copilot credits)</span>
     <span class="foot-item"><span class="key">≈ est</span> Claude Code / Codex / OpenCode estimate</span>
-    <span class="foot-item"><span class="key">≥</span> floor (partial credit data)</span>
+    <span class="foot-item"><span class="key">≥</span> lower bound (some calls unpriced or estimates hidden)</span>
     <span class="foot-item"><span class="key">—</span> no reliable cost → tokens shown</span>
+    <span class="foot-item"><span class="key">⚠</span> some calls have no price</span>
     <span class="foot-item muted">All data read locally · nothing leaves your machine</span>
   </footer>
 

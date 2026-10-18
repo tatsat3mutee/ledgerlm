@@ -2,7 +2,7 @@
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
   "description": "Local token usage and cache analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode. No cloud sync, no telemetry, and no outbound requests.",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -94,8 +94,21 @@
       "properties": {
         "ledgerLM.sources": {
           "type": "array",
-          "items": { "type": "string", "enum": ["claudeCode", "copilot", "codex", "opencode"] },
-          "default": ["claudeCode", "copilot", "codex", "opencode"],
+          "items": {
+            "type": "string",
+            "enum": [
+              "claudeCode",
+              "copilot",
+              "codex",
+              "opencode"
+            ]
+          },
+          "default": [
+            "claudeCode",
+            "copilot",
+            "codex",
+            "opencode"
+          ],
           "description": "Which AI tools to track."
         },
         "ledgerLM.autoSyncOnStartup": {
@@ -125,24 +138,27 @@
         },
         "ledgerLM.cacheWriteTtl": {
           "type": "string",
-          "enum": ["5m", "1h"],
+          "enum": [
+            "5m",
+            "1h"
+          ],
           "default": "5m",
-          "description": "Cache-write pricing tier for Claude Code USD estimates (5m = 1.25x input, 1h = 2x input)."
+          "description": "Cache-write pricing tier for Claude Code USD estimates (5-minute or 1-hour cache-write rate from the bundled price table). Changing it recalculates stored estimates."
         },
         "ledgerLM.showEstimatedCost": {
           "type": "boolean",
           "default": true,
-          "description": "Show cost estimates for Claude Code, Codex, and OpenCode. When off, those sources show tokens only (no USD), since you may pay a flat subscription (or nothing on free tiers) rather than per token."
+          "description": "Include API-equivalent cost estimates for Claude Code, Codex, and OpenCode. When off, estimates are excluded everywhere (dashboard, chart, status bar, and budget alerts) and only billed Copilot credits count, since you may pay a flat subscription (or nothing on free tiers) rather than per token."
         },
         "ledgerLM.budget.dailyUSD": {
           "type": "number",
           "default": 0,
-          "description": "Daily spend threshold in USD (combined, including Claude Code estimate). 0 disables the alert."
+          "description": "Daily spend threshold in USD (Copilot billed credits plus estimates, unless ledgerLM.showEstimatedCost is off). 0 disables the alert."
         },
         "ledgerLM.budget.weeklyUSD": {
           "type": "number",
           "default": 0,
-          "description": "Weekly spend threshold in USD. 0 disables the alert."
+          "description": "Weekly spend threshold in USD (same basis as the daily threshold). 0 disables the alert."
         },
         "ledgerLM.debugLogging": {
           "type": "boolean",

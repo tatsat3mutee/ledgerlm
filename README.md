@@ -24,18 +24,18 @@ A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, C
 
 ### Unified dashboard
 - **Per-source cards** - tokens, cost (with confidence), credits, and cache-hit for Claude Code, Copilot, Codex, and OpenCode side by side.
-- **Time window** - All time / 1h / 3h / 6h / 12h / 24h / 48h / 7 days / custom date range; filters every panel.
+- **Time window** - All time / 1h / 3h / 6h / 12h / 24h / 48h / 7 days / custom date range; filters every panel *and* the export the same way (by when each call happened). Sessions that cross the window boundary show their in-window part, with the whole-session size noted.
 - **Source selector** - a dropdown to focus on one tool (Claude Code, Copilot, Codex, OpenCode) or all at once.
 - **Daily chart** - stacked token bars per source + a combined cost line.
 
 ### Token & cache deep dive
 - **Token breakdown** - fresh input · cached read · cache write · output, as a proportion bar with counts and %.
 - **Cache efficiency**, **tokens served from cache**, **cache writes**, and **cache breaks** (when a warm prompt cache was lost). See [Tokens & cache](docs/TOKENS-AND-CACHE.md).
-- **By-model table** - per-model token split + color-coded cache-hit; `sub` badge for sub-agent calls; `⚠ no price` for unpriced models.
+- **By-model table** - per-model token split + color-coded cache-hit; `sub` badge for sub-agent calls; `⚠ no price` for models without a reliable price.
 
 ### Sessions
-- **Latest Session** panel - most recent session's stats + per-model mini-table, auto-refreshing.
-- **All sessions** - sortable columns; **click a row** to expand an inline per-model breakdown. `sub` / `⚠` badges.
+- **Latest Session** panel - the most recently active session in the window + per-model mini-table, auto-refreshing.
+- **All sessions** - paged, searchable, sortable list; **click a row (or press Enter)** to expand an inline per-model breakdown. `sub` / `⚠` badges.
 
 ### Agents, tools, skills & hooks
 - **Subagents** - which agents ran (and how often, across how many sessions).
@@ -45,15 +45,16 @@ A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, C
 ![LedgerLM Agents & Tools tab - subagent, tool, skill, and hook usage analytics](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/agents-tools.png)
 
 ### Cost - only when trustworthy
-- **Copilot** -> premium-request **AI credits** (`copilotUsageNanoAiu`, $0.01/credit). `≥` marks a floor when some calls predate the credit field.
-- **Claude Code / Codex** -> **≈ API-equivalent estimate** from bundled price tables (you likely pay a flat subscription, so it is labeled `est`; hide it with `ledgerLM.showEstimatedCost`).
+- **Copilot** -> premium-request **AI credits** (`copilotUsageNanoAiu`, $0.01/credit).
+- **Claude Code / Codex** -> **≈ API-equivalent estimate** from bundled per-model price tables (you likely pay a flat subscription, so it is labeled `est`). Models not in the table are never priced by a "similar" model.
 - **OpenCode** -> the **per-message cost OpenCode itself records** (provider list price) - shown as an estimate since it is not a bill.
-- **`—`** → no reliable cost; tokens are shown instead. Unpriced models are excluded from totals.
+- **`≥`** marks a lower bound (some calls have no reliable price); **`—`** means no reliable cost, so tokens are shown instead.
+- **`ledgerLM.showEstimatedCost: false`** removes estimates everywhere - cells, totals, chart, status bar, and budgets.
 
 ### Budgets, live, export
-- **Budget alerts** - daily/weekly USD thresholds; one VS Code warning per period; status bar shows today's tokens / ≈USD.
-- **Live tracking** - watches all log roots (`fs.watch`) and refreshes within ~2s as you work.
-- **Export** - CSV/JSON of sessions (window- and source-filtered) from the dashboard or the command palette.
+- **Budget alerts** - daily/weekly USD thresholds; one VS Code warning per period; status bar shows today's tokens / USD.
+- **Live tracking** - watches all log roots (`fs.watch`) and refreshes within ~2s as you work. With several VS Code windows open, one window syncs and the others show its results read-only.
+- **Export** - CSV/JSON of exactly the sessions and numbers shown for the current window and source, including cost confidence and billed/estimate split.
 
 ---
 
@@ -65,7 +66,7 @@ A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, C
 | Per-call usage | `message.usage.{input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens}` | `attrs.{inputTokens, cachedTokens, outputTokens, copilotUsageNanoAiu, systemPromptFile, toolsFile}` | `token_count` events: `{input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens}` | `tokens.{input, output, reasoning, cache.{read, write}}` |
 | Cost signal | bundled Anthropic price table → estimate | `copilotUsageNanoAiu` → credits → USD | bundled OpenAI price table → estimate | `cost` recorded per message → estimate |
 
-Computed data lives in a local `sql.js` SQLite file under the extension's VS Code `globalStorage` (`ai-cost.db`). Source logs are never modified. See [Architecture](docs/ARCHITECTURE.md).
+Computed data lives in a local `sql.js` SQLite file under the extension's VS Code `globalStorage` (`ai-cost.db`), written atomically; a small `ai-cost.db.lock` file makes sure only one VS Code window writes it. Source logs are never modified. See [Architecture](docs/ARCHITECTURE.md).
 
 ## Privacy
 
@@ -99,9 +100,9 @@ Open the dashboard from the activity-bar icon, the status bar item, or `LedgerLM
 | `ledgerLM.claudeCodeHome` | `""` | Override `~/.claude` (or set `$CLAUDE_CONFIG_DIR`). |
 | `ledgerLM.codexHome` | `""` | Override `~/.codex` (or set `$CODEX_HOME`). |
 | `ledgerLM.opencodeHome` | `""` | Override `~/.local/share/opencode`. |
-| `ledgerLM.cacheWriteTtl` | `5m` | Cache-write pricing tier for Claude Code estimates (5m = 1.25×, 1h = 2×). |
-| `ledgerLM.showEstimatedCost` | `true` | Show Claude Code / Codex / OpenCode estimates. Off → tokens only, no USD. |
-| `ledgerLM.budget.dailyUSD` / `weeklyUSD` | `0` | Spend thresholds (0 = off). |
+| `ledgerLM.cacheWriteTtl` | `5m` | Cache-write pricing tier for Claude Code estimates (5-minute or 1-hour rate). Changing it recalculates stored estimates. |
+| `ledgerLM.showEstimatedCost` | `true` | Include Claude Code / Codex / OpenCode estimates. Off → billed Copilot credits only, everywhere (including budgets). |
+| `ledgerLM.budget.dailyUSD` / `weeklyUSD` | `0` | Spend thresholds (0 = off); same cost basis as `showEstimatedCost`. |
 | `ledgerLM.debugLogging` | `false` | Verbose output channel. |
 
 ## Docs

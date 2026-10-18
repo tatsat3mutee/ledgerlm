@@ -25,7 +25,7 @@ Shown per session, per model, and overall, color-coded: **green ≥70%**, **ambe
 
 ## Cache breaks
 
-A **cache break** is a call where a warm cache *was* available (the previous call read from cache) but this call read essentially nothing from it — the prefix was invalidated and re-sent at full price. We count one per such transition (on non-trivial requests, ≥2000 prompt tokens, cache-read ratio <5%).
+A **cache break** is a call where a warm cache *was* available (the previous call **in the same conversation stream** read from cache) but this call read essentially nothing from it — the prefix was invalidated and re-sent at full price. We count one per such transition (on non-trivial requests, ≥2000 prompt tokens, cache-read ratio <5%). Claude Code's main conversation, each sidechain, and each sub-agent transcript are separate streams (they have separate prompt caches), so switching between them is never miscounted as a break; OpenCode messages are ordered by time before analysis. Each break is recorded on its call, so the counts and token impact shown always cover the selected time window.
 
 Why caches break (prefix-cache rules: any byte change in the prefix invalidates everything after it):
 

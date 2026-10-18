@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const { getClaudeProjectsDir } = require('./paths');
+const { aggregateToolEvents } = require('../toolEvents');
 
 const SOURCE = 'claudeCode';
 
@@ -66,27 +67,30 @@ function discover(override) {
 
 /**
  * Parse a Claude Code session (main file + sub-agent files) into normalized calls.
+ * Each call carries a `stream` key (main conversation, a sidechain, or a sub-agent file)
+ * so cache behaviour is analyzed per conversation rather than across unrelated ones.
  * @param {string} mainPath
  * @param {string[]} [subFiles]
- * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null}}
+ * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, toolEvents:Array, toolUsage:Array}}
  */
 function parse(mainPath, subFiles = []) {
-  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, toolUsage: [] };
+  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, toolEvents: [], toolUsage: [] };
   const models = new Set();
   const seen = new Set(); // dedupe assistant messages by message.id
-  const usage = new Map(); // 'kind:name' -> aggregate
+  const toolUses = new Map(); // tool_use id -> event (to attach tool_result errors)
 
-  parseFile(mainPath, false, result, models, seen, usage);
-  for (const sf of subFiles) parseFile(sf, true, result, models, seen, usage);
+  parseFile(mainPath, false, result, models, seen, toolUses);
+  for (const sf of subFiles) parseFile(sf, true, result, models, seen, toolUses);
 
   result.models = [...models];
-  result.toolUsage = [...usage.values()];
+  result.toolUsage = aggregateToolEvents(result.toolEvents);
   return result;
 }
 
-function parseFile(filePath, isSubagentFile, result, models, seen, usage) {
+function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
   let content;
   try { content = fs.readFileSync(filePath, 'utf-8'); } catch { return; }
+  const fileStream = isSubagentFile ? 'sub:' + path.basename(filePath) : null;
 
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
@@ -94,6 +98,8 @@ function parseFile(filePath, isSubagentFile, result, models, seen, usage) {
     try { ev = JSON.parse(line); } catch { continue; }
 
     if (!result.workspace && ev.cwd) result.workspace = ev.cwd;
+
+    if (ev.type === 'user' && ev.message) recordToolResults(ev.message.content, toolUses);
 
     // Title: first user prompt, else a summary line.
     if (!result.title) {
@@ -108,16 +114,19 @@ function parseFile(filePath, isSubagentFile, result, models, seen, usage) {
     if (ev.type !== 'assistant' || !ev.message || !ev.message.usage) continue;
     const msg = ev.message;
     const id = msg.id || ev.uuid;
-    if (id && seen.has(id)) continue;
+    const parsedTs = ev.timestamp ? Math.floor(Date.parse(ev.timestamp) / 1000) : null;
+    const tsSec = Number.isFinite(parsedTs) ? parsedTs : null;
+    const repeated = !!(id && seen.has(id));
+
+    // One response is split across several lines sharing message.id, each carrying some
+    // content blocks: record tool_use from every line, but usage only once.
+    recordToolUse(msg.content, tsSec, result.toolEvents, toolUses, repeated);
+    if (repeated) continue;
     if (id) seen.add(id);
 
     const u = msg.usage;
     const model = msg.model || 'unknown';
     models.add(model);
-    const tsSec = ev.timestamp ? Math.floor(Date.parse(ev.timestamp) / 1000) : null;
-
-    recordToolUse(msg.content, tsSec, usage);
-
     result.calls.push({
       ts: tsSec,
       model,
@@ -126,6 +135,7 @@ function parseFile(filePath, isSubagentFile, result, models, seen, usage) {
       cacheWrite: u.cache_creation_input_tokens || 0,
       output: u.output_tokens || 0,
       isSubagent: isSubagentFile || ev.isSidechain === true,
+      stream: fileStream || (ev.isSidechain === true ? 'side:' + (ev.agentId || '') : 'main'),
     });
 
     if (tsSec != null) {
@@ -136,13 +146,15 @@ function parseFile(filePath, isSubagentFile, result, models, seen, usage) {
 }
 
 /**
- * Aggregate tool_use blocks from an assistant message.
+ * Emit one event per tool_use block in an assistant message, de-duplicated by block id
+ * (blocks without an id are only counted from the first line of a message).
  * Task -> subagent (named by input.subagent_type), Skill -> skill, everything else -> tool.
  */
-function recordToolUse(content, tsSec, usage) {
+function recordToolUse(content, tsSec, events, toolUses, repeatedMessage) {
   if (!Array.isArray(content)) return;
   for (const block of content) {
     if (!block || block.type !== 'tool_use' || !block.name) continue;
+    if (block.id ? toolUses.has(block.id) : repeatedMessage) continue;
     let kind = 'tool';
     let name = block.name;
     if (name === 'Task') {
@@ -152,11 +164,19 @@ function recordToolUse(content, tsSec, usage) {
       kind = 'skill';
       name = (block.input && (block.input.command || block.input.skill)) || 'Skill';
     }
-    const key = kind + ':' + name;
-    let u = usage.get(key);
-    if (!u) { u = { kind, name, calls: 0, errors: 0, totalDurMs: 0, lastTs: null }; usage.set(key, u); }
-    u.calls += 1;
-    if (tsSec != null && (u.lastTs == null || tsSec > u.lastTs)) u.lastTs = tsSec;
+    const event = { kind, name: String(name), ts: tsSec, isError: false, durMs: null };
+    events.push(event);
+    if (block.id) toolUses.set(block.id, event);
+  }
+}
+
+/** Mark tool invocations whose tool_result reports an error. */
+function recordToolResults(content, toolUses) {
+  if (!Array.isArray(content)) return;
+  for (const block of content) {
+    if (!block || block.type !== 'tool_result' || !block.is_error) continue;
+    const event = toolUses.get(block.tool_use_id);
+    if (event) event.isError = true;
   }
 }
 

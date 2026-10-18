@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import claudeCode from '../src/sources/claudeCode/index.js';
@@ -27,6 +29,34 @@ describe('claudeCode.parse', () => {
     const subCall = parsed.calls.find((c) => c.cacheWrite === 11421);
     expect(subCall).toBeTruthy();
     expect(subCall.isSubagent).toBe(true);
+  });
+
+  it('keeps main and sub-agent calls in separate cache-analysis streams', () => {
+    const subCall = parsed.calls.find((c) => c.cacheWrite === 11421);
+    expect(subCall.stream).toBe('sub:cc-sub.jsonl');
+    expect(parsed.calls.filter((c) => !c.isSubagent).every((c) => c.stream === 'main')).toBe(true);
+  });
+
+  it('records tool calls from every line of a split response, once each', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledgerlm-cc-'));
+    const file = path.join(tmp, 's.jsonl');
+    const line = (content) => JSON.stringify({
+      type: 'assistant', timestamp: '2026-06-10T10:00:05.000Z',
+      message: { id: 'msg_x', model: 'claude-opus-4-8', usage: { input_tokens: 10, output_tokens: 5 }, content },
+    });
+    fs.writeFileSync(file, [
+      line([{ type: 'text', text: 'Reading files' }]),
+      line([{ type: 'tool_use', id: 'tu_a', name: 'Read', input: {} }]),
+      line([{ type: 'tool_use', id: 'tu_a', name: 'Read', input: {} }, { type: 'tool_use', id: 'tu_b', name: 'Grep', input: {} }]),
+      JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu_b', is_error: true }] } }),
+    ].join('\n'));
+    try {
+      const r = claudeCode.parse(file);
+      expect(r.calls).toHaveLength(1);
+      expect(r.toolEvents.map((e) => [e.name, e.isError])).toEqual([['Read', false], ['Grep', true]]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('captures title, workspace, and models', () => {

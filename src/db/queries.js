@@ -1,206 +1,253 @@
 /**
  * @fileoverview Read queries for the dashboard, status bar, and export.
- * Optional filters: `source` ('claudeCode'|'copilot'|'codex'|'opencode'|undefined) and a time window
- * (`fromTs`/`toTs`, unix seconds). When the window is omitted, all data is returned
- * (including calls whose timestamp is null).
+ *
+ * One filtering contract everywhere: every figure is aggregated from llm_calls whose
+ * timestamp falls inside the window (`fromTs`/`toTs`, unix seconds), optionally limited
+ * to one `source`. A session appears when it has at least one call in the window and its
+ * numbers are the in-window part; lifetime totals are returned separately as
+ * `lifetime_*`. With no window, calls with a null timestamp are included too.
  */
 
-/** Build a WHERE clause for llm_calls filtered by source + time window. */
-function callFilter({ source, fromTs, toTs } = {}) {
-  const c = [];
-  const p = {};
-  if (source) { c.push('source = $source'); p.$source = source; }
-  if (fromTs) { c.push('ts >= $from'); p.$from = fromTs; }
-  if (toTs) { c.push('ts <= $to'); p.$to = toTs; }
-  return { where: c.length ? 'WHERE ' + c.join(' AND ') : '', params: p };
+const { costConfidence } = require('../compute/confidence');
+
+const SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
+const CAUSES = ['model_switch', 'system_prompt_change', 'tools_changed', 'eviction'];
+const MAX_PAGE = 500;
+
+/** Sanitize filter input (it arrives from the webview). */
+function normalizeFilter({ source, fromTs, toTs } = {}) {
+  return {
+    source: SOURCES.includes(source) ? source : undefined,
+    fromTs: Number.isFinite(fromTs) ? Math.floor(fromTs) : undefined,
+    toTs: Number.isFinite(toTs) ? Math.floor(toTs) : undefined,
+  };
 }
 
-/** Per-source totals (window-aware, computed from calls). */
+/** WHERE conditions for a table aliased `alias` with `source` and `ts` columns. */
+function windowConds(alias, opts) {
+  const { source, fromTs, toTs } = normalizeFilter(opts);
+  const conds = [];
+  const params = {};
+  if (source) { conds.push(`${alias}.source = $source`); params.$source = source; }
+  if (fromTs !== undefined) { conds.push(`${alias}.ts >= $from`); params.$from = fromTs; }
+  if (toTs !== undefined) { conds.push(`${alias}.ts <= $to`); params.$to = toTs; }
+  return { conds, params };
+}
+
+const whereOf = (conds) => (conds.length ? 'WHERE ' + conds.join(' AND ') : '');
+const bindOf = (params) => (Object.keys(params).length ? params : undefined);
+
+/** Aggregate columns over llm_calls aliased `c` (tokens, cost split, confidence inputs, cache breaks). */
+const CALL_AGG = `
+  COUNT(*) AS calls,
+  COALESCE(SUM(c.input_tokens),0) AS input_tokens,
+  COALESCE(SUM(c.cache_read_tokens),0) AS cache_read_tokens,
+  COALESCE(SUM(c.cache_write_tokens),0) AS cache_write_tokens,
+  COALESCE(SUM(c.output_tokens),0) AS output_tokens,
+  COALESCE(SUM(c.cost_usd),0) AS cost_usd,
+  COALESCE(SUM(CASE WHEN c.cost_status = 'estimate' THEN c.cost_usd ELSE 0 END),0) AS estimate_usd,
+  COALESCE(SUM(c.ai_credits),0) AS ai_credits,
+  COALESCE(SUM(c.cost_status = 'billed'),0) AS billed_calls,
+  COALESCE(SUM(c.cost_status = 'estimate'),0) AS estimate_calls,
+  COALESCE(SUM(c.cost_status = 'unpriced'),0) AS unpriced_calls,
+  COALESCE(SUM(c.cache_break),0) AS cache_breaks,
+  COALESCE(SUM(CASE WHEN c.cache_break = 1 THEN c.input_tokens ELSE 0 END),0) AS cache_break_tokens,
+  COALESCE(MAX(c.is_subagent),0) AS has_subagent,
+  MIN(c.ts) AS first_ts,
+  MAX(c.ts) AS last_ts,
+  ${CAUSES.map((k) => `COALESCE(SUM(c.cache_break_cause = '${k}'),0) AS brk_${k},
+  COALESCE(SUM(CASE WHEN c.cache_break_cause = '${k}' THEN c.input_tokens ELSE 0 END),0) AS brk_tok_${k}`).join(',\n  ')}`;
+
+/** Derive confidence/estimate/unknown flags and cause breakdowns for an aggregated row. */
+function finishRow(row) {
+  if (!row) return row;
+  row.cost_confidence = costConfidence({
+    billedCalls: row.billed_calls, estimateCalls: row.estimate_calls, unpricedCalls: row.unpriced_calls,
+  });
+  row.is_estimate = row.estimate_calls > 0 ? 1 : 0;
+  row.has_unknown_model = row.unpriced_calls > 0 ? 1 : 0;
+  const causes = {};
+  const tokenCauses = {};
+  for (const k of CAUSES) {
+    causes[k] = row['brk_' + k] || 0;
+    tokenCauses[k] = row['brk_tok_' + k] || 0;
+    delete row['brk_' + k];
+    delete row['brk_tok_' + k];
+  }
+  row.cache_break_causes = causes;
+  row.cache_break_token_causes = tokenCauses;
+  row.cache_break_causes_json = JSON.stringify(causes);
+  row.cache_break_token_causes_json = JSON.stringify(tokenCauses);
+  return row;
+}
+
+/** Model rows also expose the short token names used by the per-model tables. */
+function finishModelRow(row) {
+  finishRow(row);
+  row.fresh = row.input_tokens;
+  row.cached = row.cache_read_tokens;
+  row.cache_write = row.cache_write_tokens;
+  row.output = row.output_tokens;
+  return row;
+}
+
+/** Per-source totals (window-aware). */
 function getTotals(db, opts = {}) {
-  const { where, params } = callFilter(opts);
+  const { conds, params } = windowConds('c', opts);
   return db.query(`
-    SELECT source,
-      COUNT(DISTINCT session_id) AS sessions,
-      COUNT(*) AS calls,
-      COALESCE(SUM(input_tokens),0) AS input_tokens,
-      COALESCE(SUM(cache_read_tokens),0) AS cache_read_tokens,
-      COALESCE(SUM(cache_write_tokens),0) AS cache_write_tokens,
-      COALESCE(SUM(output_tokens),0) AS output_tokens,
-      COALESCE(SUM(cost_usd),0) AS cost_usd,
-      COALESCE(SUM(ai_credits),0) AS ai_credits,
-      MAX(is_estimate) AS is_estimate
-    FROM llm_calls ${where}
-    GROUP BY source
-  `, Object.keys(params).length ? params : undefined);
+    SELECT c.source, COUNT(DISTINCT c.session_id) AS sessions, ${CALL_AGG}
+    FROM llm_calls c ${whereOf(conds)}
+    GROUP BY c.source
+    ORDER BY c.source
+  `, bindOf(params)).map(finishRow);
 }
 
-/** Session list (window-aware), with a has_subagent flag. */
-function getSessions(db, { source, fromTs, toTs } = {}) {
-  const c = [];
-  const p = {};
-  if (source) { c.push('s.source = $source'); p.$source = source; }
-  if (fromTs) { c.push('COALESCE(s.end_time, s.start_time, 0) >= $from'); p.$from = fromTs; }
-  if (toTs) { c.push('COALESCE(s.start_time, 0) <= $to'); p.$to = toTs; }
-  const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
+const SESSION_SORTS = {
+  when: 'COALESCE(agg.last_ts, s.end_time, s.start_time, 0)',
+  source: 's.source',
+  title: "LOWER(COALESCE(s.title, ''))",
+  workspace: "LOWER(COALESCE(s.workspace, ''))",
+  tokens: '(agg.input_tokens + agg.cache_read_tokens + agg.cache_write_tokens + agg.output_tokens)',
+  cache: 'CASE WHEN (agg.input_tokens + agg.cache_read_tokens) > 0 THEN agg.cache_read_tokens * 1.0 / (agg.input_tokens + agg.cache_read_tokens) ELSE 0 END',
+};
+
+/** FROM clause: in-window per-session aggregates joined to session metadata. */
+function sessionsFrom(opts) {
+  const { conds, params } = windowConds('c', opts);
+  const outer = [];
+  const search = typeof opts.search === 'string' ? opts.search.trim().toLowerCase() : '';
+  if (search) {
+    outer.push("(LOWER(COALESCE(s.title, '')) LIKE $q ESCAPE '\\' OR LOWER(COALESCE(s.workspace, '')) LIKE $q ESCAPE '\\')");
+    params.$q = '%' + search.replace(/[\\%_]/g, (m) => '\\' + m) + '%';
+  }
+  const sql = `
+    FROM (SELECT c.session_id, ${CALL_AGG} FROM llm_calls c ${whereOf(conds)} GROUP BY c.session_id) agg
+    JOIN sessions s ON s.session_id = agg.session_id
+    ${whereOf(outer)}`;
+  return { sql, params };
+}
+
+/**
+ * Sessions with activity in the window, with in-window numbers plus lifetime totals.
+ * @param {{source?:string, fromTs?:number, toTs?:number, search?:string, sort?:string,
+ *          dir?:'asc'|'desc', limit?:number|null, offset?:number, includeEstimates?:boolean}} opts
+ *        limit null = no limit (export).
+ */
+function getSessions(db, opts = {}) {
+  const { sql, params } = sessionsFrom(opts);
+  const costSort = opts.includeEstimates === false ? '(agg.cost_usd - agg.estimate_usd)' : 'agg.cost_usd';
+  const order = opts.sort === 'cost_usd' ? costSort : (SESSION_SORTS[opts.sort] || SESSION_SORTS.when);
+  const dir = opts.dir === 'asc' ? 'ASC' : 'DESC';
+  let page = '';
+  if (opts.limit !== null) {
+    params.$limit = Math.min(MAX_PAGE, Math.max(1, Math.floor(opts.limit) || 100));
+    params.$offset = Math.max(0, Math.floor(opts.offset) || 0);
+    page = 'LIMIT $limit OFFSET $offset';
+  }
   return db.query(`
     SELECT s.session_id, s.source, s.title, s.workspace, s.start_time, s.end_time, s.models_json,
-           s.total_calls, s.input_tokens, s.cache_read_tokens, s.cache_write_tokens,
-           s.output_tokens, s.cost_usd, s.ai_credits, s.is_estimate, s.cost_confidence,
-           s.cache_breaks, s.cache_break_causes_json, s.cache_break_tokens,
-           s.cache_break_token_causes_json, s.has_unknown_model, s.source_path,
-           EXISTS(SELECT 1 FROM llm_calls c WHERE c.session_id = s.session_id AND c.is_subagent = 1) AS has_subagent
-    FROM sessions s ${where}
-    ORDER BY COALESCE(s.end_time, s.start_time, 0) DESC
-    LIMIT 500
-  `, Object.keys(p).length ? p : undefined);
+           s.source_path, s.total_calls AS lifetime_calls,
+           (s.input_tokens + s.cache_read_tokens + s.cache_write_tokens + s.output_tokens) AS lifetime_tokens,
+           s.cost_usd AS lifetime_cost_usd, agg.*
+    ${sql}
+    ORDER BY ${order} ${dir}, s.session_id ${dir}
+    ${page}
+  `, bindOf(params)).map(finishRow);
+}
+
+/** Number of sessions matching the same filter as getSessions (for pagination). */
+function countSessions(db, opts = {}) {
+  const { sql, params } = sessionsFrom(opts);
+  return db.scalar(`SELECT COUNT(*) ${sql}`, bindOf(params)) || 0;
 }
 
 /** Daily cost + token series per source (window-aware). */
 function getDailySeries(db, opts = {}) {
-  const { where, params } = callFilter(opts);
-  const clause = where ? where + ' AND ts IS NOT NULL' : 'WHERE ts IS NOT NULL';
+  const { conds, params } = windowConds('c', opts);
+  conds.push('c.ts IS NOT NULL');
   return db.query(`
-    SELECT source,
-      strftime('%Y-%m-%d', ts, 'unixepoch', 'localtime') AS day,
-      COALESCE(SUM(cost_usd),0) AS cost_usd,
-      COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens),0) AS tokens
-    FROM llm_calls ${clause}
-    GROUP BY source, day
+    SELECT c.source,
+      strftime('%Y-%m-%d', c.ts, 'unixepoch', 'localtime') AS day,
+      COALESCE(SUM(c.cost_usd),0) AS cost_usd,
+      COALESCE(SUM(CASE WHEN c.cost_status = 'estimate' THEN c.cost_usd ELSE 0 END),0) AS estimate_usd,
+      COALESCE(SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens),0) AS tokens
+    FROM llm_calls c ${whereOf(conds)}
+    GROUP BY c.source, day
     ORDER BY day ASC
-  `, Object.keys(params).length ? params : undefined);
+  `, bindOf(params));
 }
 
 /** Per-model breakdown with full token split (window-aware). */
 function getModelBreakdown(db, opts = {}) {
-  const { where, params } = callFilter(opts);
+  const { conds, params } = windowConds('c', opts);
   return db.query(`
-    SELECT source, model,
-      COUNT(*) AS calls,
-      COALESCE(SUM(input_tokens),0) AS fresh,
-      COALESCE(SUM(cache_read_tokens),0) AS cached,
-      COALESCE(SUM(cache_write_tokens),0) AS cache_write,
-      COALESCE(SUM(output_tokens),0) AS output,
-      COALESCE(SUM(cost_usd),0) AS cost_usd,
-      COALESCE(SUM(ai_credits),0) AS ai_credits,
-      MAX(is_estimate) AS is_estimate,
-      MAX(is_subagent) AS has_subagent
-    FROM llm_calls ${where}
-    GROUP BY source, model
-    ORDER BY cost_usd DESC
-  `, Object.keys(params).length ? params : undefined);
+    SELECT c.source, c.model, ${CALL_AGG}
+    FROM llm_calls c ${whereOf(conds)}
+    GROUP BY c.source, c.model
+    ORDER BY SUM(c.cost_usd) DESC, SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens) DESC
+  `, bindOf(params)).map(finishModelRow);
 }
 
-/** Per-model breakdown for a single session (for expandable rows). */
-function getSessionModels(db, sessionId) {
+/** Per-model breakdown for a single session's in-window calls (for expandable rows). */
+function getSessionModels(db, sessionId, opts = {}) {
+  const { conds, params } = windowConds('c', { fromTs: opts.fromTs, toTs: opts.toTs });
+  conds.unshift('c.session_id = $s');
+  params.$s = String(sessionId || '');
   return db.query(`
-    SELECT model,
-      COUNT(*) AS calls,
-      COALESCE(SUM(input_tokens),0) AS fresh,
-      COALESCE(SUM(cache_read_tokens),0) AS cached,
-      COALESCE(SUM(cache_write_tokens),0) AS cache_write,
-      COALESCE(SUM(output_tokens),0) AS output,
-      COALESCE(SUM(cost_usd),0) AS cost_usd,
-      COALESCE(SUM(ai_credits),0) AS ai_credits,
-      MAX(is_subagent) AS has_subagent
-    FROM llm_calls WHERE session_id = $s
-    GROUP BY model ORDER BY cost_usd DESC
-  `, { $s: sessionId });
+    SELECT c.model, ${CALL_AGG}
+    FROM llm_calls c ${whereOf(conds)}
+    GROUP BY c.model
+    ORDER BY SUM(c.cost_usd) DESC, SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens) DESC
+  `, params).map(finishModelRow);
 }
 
-/** Most recent session (optionally per source) + its per-model breakdown. */
-function getLatestSession(db, { source } = {}) {
-  const session = db.queryOne(`
-    SELECT session_id, source, title, workspace, start_time, end_time, models_json,
-           total_calls, input_tokens, cache_read_tokens, cache_write_tokens,
-           output_tokens, cost_usd, ai_credits, is_estimate, cost_confidence,
-           cache_breaks, cache_break_causes_json, cache_break_tokens,
-           cache_break_token_causes_json, has_unknown_model
-    FROM sessions ${source ? 'WHERE source = $source' : ''}
-    ORDER BY COALESCE(end_time, start_time, 0) DESC LIMIT 1
-  `, source ? { $source: source } : undefined);
+/** Most recently active session in the window (optionally per source) + its per-model breakdown. */
+function getLatestSession(db, opts = {}) {
+  const [session] = getSessions(db, { ...opts, search: undefined, sort: 'when', dir: 'desc', limit: 1, offset: 0 });
   if (!session) return null;
-  return { session, models: getSessionModels(db, session.session_id) };
+  return { session, models: getSessionModels(db, session.session_id, opts) };
 }
 
-/** Aggregate cache-break count across sessions in the window (by start_time). */
-function getCacheStats(db, { source, fromTs, toTs } = {}) {
-  const c = [];
-  const p = {};
-  if (source) { c.push('source = $source'); p.$source = source; }
-  if (fromTs) { c.push('COALESCE(end_time, start_time, 0) >= $from'); p.$from = fromTs; }
-  if (toTs) { c.push('COALESCE(start_time, 0) <= $to'); p.$to = toTs; }
-  const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
-  const rows = db.query(`
-    SELECT cache_breaks, cache_break_causes_json, cache_break_tokens, cache_break_token_causes_json FROM sessions ${where}
-  `, Object.keys(p).length ? p : undefined);
-  const causes = { model_switch: 0, system_prompt_change: 0, tools_changed: 0, eviction: 0 };
-  const tokenCauses = { model_switch: 0, system_prompt_change: 0, tools_changed: 0, eviction: 0 };
-  let breaks = 0;
-  let tokens = 0;
-  for (const r of rows) {
-    breaks += r.cache_breaks || 0;
-    tokens += r.cache_break_tokens || 0;
-    if (r.cache_break_causes_json) {
-      try {
-        const c2 = JSON.parse(r.cache_break_causes_json);
-        for (const k of Object.keys(causes)) causes[k] += c2[k] || 0;
-      } catch { /* ignore malformed */ }
-    }
-    if (r.cache_break_token_causes_json) {
-      try {
-        const c3 = JSON.parse(r.cache_break_token_causes_json);
-        for (const k of Object.keys(tokenCauses)) tokenCauses[k] += c3[k] || 0;
-      } catch { /* ignore malformed */ }
-    }
-  }
-  return { breaks, tokens, sessions: rows.length, causes, tokenCauses };
+/** Cache-break totals and per-cause breakdown for calls in the window. */
+function getCacheStats(db, opts = {}) {
+  const { conds, params } = windowConds('c', opts);
+  const row = finishRow(db.queryOne(`
+    SELECT COUNT(DISTINCT c.session_id) AS sessions, ${CALL_AGG}
+    FROM llm_calls c ${whereOf(conds)}
+  `, bindOf(params)));
+  return {
+    breaks: row.cache_breaks || 0,
+    tokens: row.cache_break_tokens || 0,
+    sessions: row.sessions || 0,
+    causes: row.cache_break_causes,
+    tokenCauses: row.cache_break_token_causes,
+  };
 }
 
-/** Flat rows for export (window-aware). */
-function getExportRows(db, { source, fromTs, toTs } = {}) {
-  const c = [];
-  const p = {};
-  if (source) { c.push('s.source = $source'); p.$source = source; }
-  if (fromTs) { c.push('COALESCE(s.start_time,0) >= $from'); p.$from = fromTs; }
-  if (toTs) { c.push('COALESCE(s.start_time,0) <= $to'); p.$to = toTs; }
-  const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
-  return db.query(`
-    SELECT s.source, s.session_id, s.title, s.workspace, s.start_time, s.end_time,
-           s.models_json, s.total_calls, s.input_tokens, s.cache_read_tokens,
-           s.cache_write_tokens, s.output_tokens, s.cost_usd, s.ai_credits, s.is_estimate,
-           s.cache_breaks, s.cache_break_tokens
-    FROM sessions s ${where}
-    ORDER BY COALESCE(s.start_time,0) ASC
-  `, Object.keys(p).length ? p : undefined);
+/** Flat rows for export: exactly the sessions/numbers the dashboard shows for the filter. */
+function getExportRows(db, opts = {}) {
+  return getSessions(db, { ...opts, sort: 'when', dir: 'asc', limit: null });
 }
 
-/**
- * Aggregated agent/tool/skill/hook usage (window-aware via each row's last_ts,
- * falling back to the parent session's start_time when last_ts is null).
- */
-function getToolUsage(db, { source, fromTs, toTs } = {}) {
-  const c = [];
-  const p = {};
-  if (source) { c.push('t.source = $source'); p.$source = source; }
-  if (fromTs) { c.push('COALESCE(t.last_ts, s.start_time, 0) >= $from'); p.$from = fromTs; }
-  if (toTs) { c.push('COALESCE(t.last_ts, s.start_time, 0) <= $to'); p.$to = toTs; }
-  const where = c.length ? 'WHERE ' + c.join(' AND ') : '';
+/** Agent/tool/skill/hook usage from individual invocations inside the window. */
+function getToolUsage(db, opts = {}) {
+  const { conds, params } = windowConds('t', opts);
   return db.query(`
     SELECT t.kind, t.name,
-      SUM(t.calls) AS calls,
-      SUM(t.errors) AS errors,
-      SUM(t.total_dur_ms) AS total_dur_ms,
+      COUNT(*) AS calls,
+      COALESCE(SUM(t.is_error),0) AS errors,
+      COALESCE(SUM(t.dur_ms),0) AS total_dur_ms,
+      COUNT(t.dur_ms) AS timed_calls,
       COUNT(DISTINCT t.session_id) AS sessions,
-      MAX(t.last_ts) AS last_ts
-    FROM tool_usage t
-    LEFT JOIN sessions s ON s.session_id = t.session_id
-    ${where}
+      MAX(t.ts) AS last_ts
+    FROM tool_events t ${whereOf(conds)}
     GROUP BY t.kind, t.name
-    ORDER BY calls DESC
-  `, Object.keys(p).length ? p : undefined);
+    ORDER BY COUNT(*) DESC, t.name ASC
+  `, bindOf(params));
 }
 
 module.exports = {
-  getTotals, getSessions, getDailySeries, getModelBreakdown,
+  getTotals, getSessions, countSessions, getDailySeries, getModelBreakdown,
   getSessionModels, getLatestSession, getCacheStats, getExportRows, getToolUsage,
+  normalizeFilter, SOURCES,
 };

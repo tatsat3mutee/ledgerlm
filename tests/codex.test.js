@@ -40,12 +40,23 @@ describe('codex.parse', () => {
 });
 
 describe('getOpenAIPricing', () => {
-  it('matches families by substring, most specific first', () => {
-    expect(getOpenAIPricing('gpt-5.1-codex').family).toBe('gpt-5');
-    expect(getOpenAIPricing('gpt-5-mini').family).toBe('gpt-5-mini');
-    expect(getOpenAIPricing('gpt-5-nano-2026-01').family).toBe('gpt-5-nano');
-    expect(getOpenAIPricing('codex-mini-latest').family).toBe('codex-mini');
-    expect(getOpenAIPricing('o4-mini').family).toBe('o4-mini');
+  it('matches explicitly listed model ids only', () => {
+    expect(getOpenAIPricing('gpt-5.1-codex')).toMatchObject({ model: 'gpt-5.1-codex', input: 1.25, output: 10 });
+    expect(getOpenAIPricing('gpt-5-mini').model).toBe('gpt-5-mini');
+    expect(getOpenAIPricing('codex-mini-latest').model).toBe('codex-mini-latest');
+    expect(getOpenAIPricing('o4-mini').model).toBe('o4-mini');
+    expect(getOpenAIPricing('openai/gpt-5.4').model).toBe('gpt-5.4');
+  });
+
+  it('does not price a variant as its parent model', () => {
+    expect(getOpenAIPricing('gpt-4o-mini')).toMatchObject({ model: 'gpt-4o-mini', input: 0.15 });
+    expect(getOpenAIPricing('gpt-4o-mini-search-preview')).toBeNull();
+    expect(getOpenAIPricing('gpt-5-nano-2026-01')).toBeNull();
+  });
+
+  it('strips snapshot dates only when the dated id is not listed', () => {
+    expect(getOpenAIPricing('gpt-4o-2024-08-06').model).toBe('gpt-4o');
+    expect(getOpenAIPricing('gpt-4o-2024-05-13')).toMatchObject({ model: 'gpt-4o-2024-05-13', input: 5 });
   });
 
   it('returns null for unknown models', () => {
@@ -53,8 +64,12 @@ describe('getOpenAIPricing', () => {
     expect(getOpenAIPricing('')).toBeNull();
   });
 
-  it('never charges cache writes (implicit caching)', () => {
+  it('never charges cache writes for Codex-era models (implicit caching)', () => {
     expect(getOpenAIPricing('gpt-5').cacheWrite).toBe(0);
     expect(getOpenAIPricing('gpt-5').cacheRead).toBeCloseTo(0.125);
+  });
+
+  it('carries long-context rates for models priced by prompt length', () => {
+    expect(getOpenAIPricing('gpt-5.4').longContext).toMatchObject({ threshold: 272000, input: 5, output: 22.5 });
   });
 });

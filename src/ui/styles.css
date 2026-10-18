@@ -200,7 +200,10 @@ td.ws { max-width: clamp(100px, 16vw, 260px); overflow: hidden; }
 .detail-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; font-size: 11.5px; margin-bottom: 10px; }
 .detail-meta code { font-family: var(--vscode-editor-font-family, monospace); background: rgba(128,128,128,.12); padding: 0 5px; border-radius: 4px; }
 .detail-actions { margin-top: 10px; display: flex; gap: 16px; }
-.lnk { color: var(--vscode-textLink-foreground, #4daafc); cursor: pointer; font-size: 11.5px; }
+.lnk {
+  color: var(--vscode-textLink-foreground, #4daafc); cursor: pointer; font-size: 11.5px;
+  background: none; border: none; padding: 0; font-family: inherit;
+}
 .lnk:hover { text-decoration: underline; }
 
 /* ---------- window selector ---------- */
@@ -291,3 +294,13 @@ table.mini th, table.mini td { padding: 4px 8px; }
 .detail-row > td { background: rgba(128,128,128,.06); padding: 10px 14px 14px 28px; }
 #sessionsTable th[data-sort] { cursor: pointer; user-select: none; }
 #sessionsTable th[data-sort]:hover { color: var(--vscode-foreground); }
+.srow:focus-visible, #sessionsTable th[data-sort]:focus-visible, .lnk:focus-visible, .tabs button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: -1px;
+}
+.pager { display: flex; align-items: center; justify-content: center; gap: 14px; margin-top: 12px; font-size: 12px; }
+.pager .btn:disabled { opacity: .45; cursor: default; }
+.status.error {
+  background: var(--vscode-inputValidation-errorBackground, rgba(248,81,73,.12));
+  color: var(--vscode-errorForeground, #f85149);
+  border: 1px solid var(--vscode-inputValidation-errorBorder, rgba(248,81,73,.4));
+}

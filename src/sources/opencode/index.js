@@ -124,6 +124,12 @@ function parse(msgDir, msgFiles = [], info = {}) {
     });
   }
 
+  // Directory listing order is arbitrary; cache analysis needs chronological calls.
+  result.calls.sort((a, b) => {
+    if (a.ts == null || b.ts == null) return (a.ts == null) - (b.ts == null);
+    return a.ts - b.ts;
+  });
+
   result.models = [...models];
   return result;
 }
