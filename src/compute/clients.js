@@ -8,6 +8,7 @@
 
 const { getWorkspaceBreakdown } = require('../db/queries');
 const { csvEscape } = require('./exportReport');
+const { redactWorkspace } = require('./privacy');
 const { dayKey, formatTokens, formatUSD } = require('../shared/formatters');
 
 const SOURCE_NAMES = { claudeCode: 'Claude Code', copilot: 'GitHub Copilot', codex: 'Codex CLI', opencode: 'OpenCode' };
@@ -38,11 +39,15 @@ function entriesOf(map) {
 
 const contains = (folder, ws) => ws === folder || ws.startsWith(folder === '/' ? '/' : folder + '/');
 
+/** Privacy mode stores a folder as a tag, so a link made before or after turning it on still has to match. */
+const isTag = (s) => /^ws-[0-9a-f]{8}$/.test(s);
+const sameFolder = (a, b) => a === b || ((isTag(a) || isTag(b)) && redactWorkspace(a) === redactWorkspace(b));
+
 /** Client for a folder, or null. The closest mapped folder wins; an empty name means "no client". */
 function resolveClient(workspace, map) {
   const ws = normalizeFolder(workspace);
   if (!ws) return null;
-  const hit = entriesOf(map).find((e) => contains(e.folder, ws));
+  const hit = entriesOf(map).find((e) => contains(e.folder, ws) || sameFolder(e.folder, ws));
   return (hit && hit.name) || null;
 }
 
@@ -51,7 +56,7 @@ function assignClient(map, workspace, client) {
   const ws = normalizeFolder(workspace);
   if (!ws) throw new Error('This usage has no project folder, so it cannot be linked to a client.');
   const next = {};
-  for (const [k, v] of Object.entries(map || {})) if (normalizeFolder(k) !== ws) next[k] = v;
+  for (const [k, v] of Object.entries(map || {})) if (!sameFolder(normalizeFolder(k), ws)) next[k] = v;
   const name = cleanName(client);
   if (name) {
     // Reuse the existing spelling so "acme" and "Acme" do not become two clients.

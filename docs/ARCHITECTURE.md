@@ -59,6 +59,7 @@ flowchart TB
 | `src/compute/clients.js` | Folder-to-client links, cost per client, plan shares, and statements. |
 | `src/compute/savings.js` | Avoidable spend, and the instruction files sent with every request. |
 | `src/compute/budget.js` | Today/week spend (estimates optional) + one-shot budget alerts. |
+| `src/compute/privacy.js` | Privacy mode: leaves out titles and turns folders into codes, at sync time and in exports. |
 | `src/compute/exportReport.js` | CSV/JSON export rows (same query as the dashboard). |
 | `src/db/db.js` | sql.js connection, atomic persistence, read-only reload, migrations. |
 | `src/db/lock.js` | Single-writer lock shared by all VS Code windows. |

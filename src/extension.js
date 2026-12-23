@@ -37,7 +37,7 @@ const VIEWS = {
   panel: 'ledgerLMPanel',
 };
 /** Settings whose change requires a (re)sync or cost recalculation. */
-const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl'];
+const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl', 'privacyMode', 'pricingOverridePath'];
 /** Settings that only change how existing data is displayed. */
 const DISPLAY_KEYS = ['clients', 'plans', 'statement.basis', 'statement.markupPercent', 'showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
 const READER_POLL_MS = 2000;
@@ -54,6 +54,7 @@ let outputChannel = null;
 let syncing = false;
 let syncQueued = null; // { manual } when a sync was requested while one was running
 let readerTimer = null;
+let lastFilter = {};
 
 function hasUserConfigValue(config, key) {
   const i = config.inspect(key);
@@ -81,6 +82,8 @@ function readConfig() {
     opencodeHome: getConfigValue('opencodeHome', '') || undefined,
     cacheWriteTtl: getConfigValue('cacheWriteTtl', '5m'),
     showEstimatedCost: getConfigValue('showEstimatedCost', true),
+    privacyMode: readUserSetting('privacyMode', 'off'),
+    pricingOverridePath: readUserSetting('pricingOverridePath', '') || undefined,
     'budget.dailyUSD': getConfigValue('budget.dailyUSD', 0),
     'budget.weeklyUSD': getConfigValue('budget.weeklyUSD', 0),
     debugLogging: getConfigValue('debugLogging', false),
@@ -112,6 +115,7 @@ function sourceStatus(cfg) {
 }
 
 const includeEstimates = () => readConfig().showEstimatedCost !== false;
+const pricingOptions = () => { const { cacheWriteTtl, pricingOverridePath } = readConfig(); return { cacheWriteTtl, pricingOverridePath }; };
 
 let ready = Promise.resolve();
 
@@ -171,10 +175,12 @@ async function activate(context) {
   };
   const exportCommand = async () => {
     await ready;
-    const pick = await vscode.window.showQuickPick(['CSV', 'JSON'], { placeHolder: 'Export format (all sources, all time)' });
+    const hasFilter = lastFilter.source || lastFilter.fromTs !== undefined || lastFilter.toTs !== undefined;
+    const scopeLabel = hasFilter ? 'Export format (the period and tool shown in the dashboard)' : 'Export format (all sources, all time)';
+    const pick = await vscode.window.showQuickPick(['CSV', 'JSON'], { placeHolder: scopeLabel });
     if (!pick) return;
     try {
-      await exportReport({ format: pick.toLowerCase() });
+      await exportReport({ format: pick.toLowerCase(), ...(hasFilter ? lastFilter : {}) });
     } catch (err) {
       vscode.window.showErrorMessage('LedgerLM — export failed: ' + err.message);
     }
@@ -398,7 +404,8 @@ function stopWatcher() { if (watcher) watcher.stop(); }
 async function exportReport({ format = 'csv', source, fromTs, toTs } = {}) {
   const fmt = String(format).toLowerCase() === 'json' ? 'json' : 'csv';
   const filter = queries.normalizeFilter({ source, fromTs, toTs });
-  const out = buildExport(db, { format: fmt, ...filter });
+  const cfg = readConfig();
+  const out = buildExport(db, { format: fmt, ...filter, privacyMode: cfg.privacyMode });
   const uri = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(path.join(require('os').homedir(), out.filename)),
     filters: fmt === 'csv' ? { CSV: ['csv'] } : { JSON: ['json'] },
@@ -441,7 +448,12 @@ function showPanel(context) {
   // Handlers wait for the database so a panel opened during startup never sees an error.
   const handle = (method, fn) => rpc.handle(method, async (params) => { await ready; return fn(params || {}); });
 
-  handle('getStatus', () => ({ showEstimatedCost: includeEstimates(), readOnly: !db.writable }));
+  // Every page asks for this first, so it is also where the current filter is remembered for exports.
+  handle('getStatus', (p) => {
+    const cfg = readConfig();
+    lastFilter = queries.normalizeFilter(p);
+    return { showEstimatedCost: includeEstimates(), readOnly: !db.writable, redacted: cfg.privacyMode === 'redacted' };
+  });
   handle('getOverview', (p) => {
     const cfg = readConfig();
     return {
@@ -491,17 +503,18 @@ function showPanel(context) {
   });
   handle('exportStatement', (p) => exportStatement(p));
   handle('getSavings', (p) => getSavings(db, {
-    ...queries.normalizeFilter(p), includeEstimates: includeEstimates(), cacheWriteTtl: readConfig().cacheWriteTtl,
+    ...queries.normalizeFilter(p), includeEstimates: includeEstimates(), ...pricingOptions(),
   }));
   handle('copyHandoffPrompt', async () => { await vscode.env.clipboard.writeText(HANDOFF_PROMPT); return { ok: true }; });
   handle('openInstructionFile', async ({ path: file, line }) => {
     // Only files the savings report itself found, never an arbitrary path from the webview.
-    const known = getSavings(db, { cacheWriteTtl: readConfig().cacheWriteTtl }).files.find((f) => f.path === file);
+    const known = getSavings(db, pricingOptions()).files.find((f) => f.path === file);
     if (!known) return { opened: false };
     const at = new vscode.Position(Math.max(0, (Number(line) || 1) - 1), 0);
     await vscode.window.showTextDocument(vscode.Uri.file(known.path), { selection: new vscode.Range(at, at) });
     return { opened: true };
   });
+  handle('copySessionId', async ({ sessionId }) => { await vscode.env.clipboard.writeText(String(sessionId || '').replace(/^[a-z]+:/, '')); return { ok: true }; });
   handle('openLog', async ({ sessionId }) => {
     // Only open paths LedgerLM itself recorded, never an arbitrary path from the webview.
     const p = sessionId ? db.scalar('SELECT source_path FROM sessions WHERE session_id = $s', { $s: String(sessionId) }) : null;
@@ -536,7 +549,7 @@ function showPanel(context) {
   handle('export', (p) => exportReport(p));
 
   if (syncing) rpc.notify('syncStart');
-  panel.onDidDispose(() => { if (rpc && rpc.dispose) rpc.dispose(); rpc = null; panel = null; });
+  panel.onDidDispose(() => { if (rpc && rpc.dispose) rpc.dispose(); rpc = null; panel = null; lastFilter = {}; });
 }
 
 function panelHtml(webview, context) {

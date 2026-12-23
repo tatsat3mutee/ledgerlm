@@ -19,7 +19,7 @@ for (const k of ['USERPROFILE', 'XDG_DATA_HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DI
 os.homedir = () => home;
 
 const events = [];
-const settings = {};
+const settings = JSON.parse(process.env.LEDGERLM_SETTINGS || '{}'); // e.g. {"ledgerLM.privacyMode":"redacted"}
 const onConfig = [];
 const none = { dispose() {} };
 const uri = (p) => ({ fsPath: p, toString: () => p });

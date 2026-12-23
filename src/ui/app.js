@@ -38,7 +38,7 @@
   const TOOLS = { claudeCode: 'Claude Code', copilot: 'Copilot', codex: 'Codex', opencode: 'OpenCode' };
   const COLOR = { claudeCode: 'var(--cc)', copilot: 'var(--cp)', codex: 'var(--cx)', opencode: 'var(--oc)' };
   const ORDER = Object.keys(TOOLS);
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const usd = (n) => (!n ? '$0.00' : n > 0 && n < 0.01 ? 'under $0.01' : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   const tok = (n) => !n ? '0' : n >= 1e9 ? (n / 1e9).toFixed(1) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'K' : n.toLocaleString('en-US');
   const plural = (n, word, many) => `${n.toLocaleString('en-US')} ${n === 1 ? word : many || word + 's'}`;
@@ -176,10 +176,11 @@
     const mine = ++seq;
     const name = tab;
     try {
-      const meta = await call('getStatus');
+      const meta = await call('getStatus', filter());
       if (mine !== seq) return;
       showEstimates = meta.showEstimatedCost;
       $('readOnly').classList.toggle('hidden', !meta.readOnly);
+      $('redacted').classList.toggle('hidden', !meta.redacted);
       renderFoot();
       await LOAD[name](() => mine === seq);
     } catch (err) {
@@ -327,7 +328,7 @@
     const used = ORDER.filter((s) => cols.some((c) => c.values[s] > 0));
     const unit = p.hourly ? 'hour' : cols.size === 7 ? 'week' : cols.size ? `${cols.size} days` : 'day';
     $('chartTitle').textContent = `${measure === 'cost' ? 'Cost' : 'Tokens'} per ${unit}`;
-    $('legend').innerHTML = used.map((s) => `<li>${key(COLOR[s])}${TOOLS[s]} <b>${shown(cols.reduce((a, c) => a + (c.values[s] || 0), 0))}</b></li>`).join('');
+    $('legend').innerHTML = used.map((s) => `<li><button type="button" data-tool="${s}" aria-pressed="${sourceSel.value === s}" title="${sourceSel.value === s ? 'Show all tools' : `Show only ${TOOLS[s]}`}">${key(COLOR[s])}${TOOLS[s]} <b>${shown(cols.reduce((a, c) => a + (c.values[s] || 0), 0))}</b></button></li>`).join('');
     const max = Math.max(...cols.map(total), 0);
     const when = (c) => (p.hourly ? c.from.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric' })
       : c.from.getTime() === c.to.getTime() ? c.from.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
@@ -546,7 +547,7 @@
     const facts = [`Started ${new Date(s.start_time * 1000).toLocaleString()}.`];
     if (s.lifetime_calls && s.lifetime_calls !== s.calls) facts.push(`Showing ${s.calls} of its ${s.lifetime_calls} calls, the ones in this period.`);
     if (s.cache_breaks) facts.push(`Its history was sent again in full ${plural(s.cache_breaks, 'time')}, ${tok(s.cache_break_tokens)} tokens in all.`);
-    return `<p>${facts.join(' ')} <button type="button" class="lnk" data-act="openLog" data-id="${esc(s.session_id)}">Open the log</button></p>
+    return `<p>${facts.join(' ')} <button type="button" class="lnk" data-act="openLog" data-id="${esc(s.session_id)}">Open the log</button> <button type="button" class="lnk" data-act="copyId" data-id="${esc(s.session_id)}">Copy session ID</button></p>
       <table><thead><tr><th>Model</th>${MODEL_HEAD}</tr></thead><tbody>${models.map((m) => `<tr><td title="${esc(m.model)}">${esc(modelName(m.model))}${sub(m)}</td>${modelCells(m)}</tr>`).join('')}</tbody></table>`;
   }
   async function loadDetail(id) {
@@ -561,6 +562,12 @@
   const body = document.querySelector('#sessionsTable tbody');
   body.addEventListener('click', (e) => {
     const b = e.target.closest('button');
+    if (b && b.dataset.act === 'copyId') {
+      // Stored ids start with the tool ("cc:"); the tools themselves only know the part after it.
+      call('copySessionId', { sessionId: b.dataset.id }).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy session ID'; }, 2000); })
+        .catch((err) => setStatus('Could not copy: ' + err.message, true));
+      return;
+    }
     if (b) { call('openLog', { sessionId: b.dataset.id }, 0).catch((err) => setStatus('Could not open the log: ' + err.message, true)); return; }
     const row = e.target.closest('tr.srow');
     if (row) toggleSession(row.dataset.id);
@@ -606,8 +613,9 @@
     const time = (r) => { if (!r.timed_calls) return ''; const ms = r.total_dur_ms / r.timed_calls; return ms < 1000 ? Math.round(ms) + ' ms' : (ms / 1000).toFixed(1) + ' s'; };
     const fillTable = (id, list, cells, cols, none) => { document.querySelector(`#${id} tbody`).innerHTML = list.map((r) => `<tr>${cells(r)}</tr>`).join('') || `<tr><td colspan="${cols}" class="muted">${none}</td></tr>`; };
     const n = (v) => `<td class="num">${(v || 0).toLocaleString('en-US')}</td>`;
+    const errors = (r) => { const share = r.errors / r.calls * 100; return r.errors ? `${r.errors.toLocaleString('en-US')} <span class="muted">(${share < 1 ? 'under 1' : Math.round(share)}%)</span>` : '0'; };
     const tools = rows.filter((r) => r.kind === 'tool');
-    fillTable('toolsTable', tools.slice(0, 40), (r) => `<td>${esc(r.name)}</td>${n(r.calls)}${n(r.errors)}<td class="num">${time(r)}</td>${n(r.sessions)}<td>${ago(r.last_ts)}</td>`, 6, 'No tools were used in this period.');
+    fillTable('toolsTable', tools.slice(0, 40), (r) => `<td>${esc(r.name)}</td>${n(r.calls)}<td class="num">${errors(r)}</td><td class="num">${time(r)}</td>${n(r.sessions)}<td>${ago(r.last_ts)}</td>`, 6, 'No tools were used in this period.');
     fillTable('subagentsTable', rows.filter((r) => r.kind === 'subagent'), (r) => `<td>${esc(r.name)}</td>${n(r.calls)}${n(r.sessions)}<td>${ago(r.last_ts)}</td>`, 4, 'No sub-agents ran in this period.');
     fillTable('skillsTable', rows.filter((r) => r.kind === 'skill' || r.kind === 'hook'), (r) => `<td>${esc(r.name)}</td><td>${r.kind === 'skill' ? 'Skill' : 'Hook'}</td>${n(r.calls)}<td class="num">${time(r)}</td>`, 4, 'No skills or hooks ran in this period.');
   }
@@ -638,7 +646,15 @@
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.goto) go(b.dataset.goto);
+    else if (b.dataset.tool) { sourceSel.value = sourceSel.value === b.dataset.tool ? '' : b.dataset.tool; filtersChanged(); }
     else if (b.dataset.search) { $('search').value = b.dataset.search; page = 0; go('sessions'); } else if (b.dataset.act === 'copilotSetting') call('openCopilotSetting').catch(() => {});
+  });
+  // 1 to 6 open the tabs, / goes to the session filter, r syncs.
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest('input, select, textarea')) return;
+    const names = $$('#tabs button').map((b) => b.dataset.tab);
+    if (names[e.key - 1]) go(names[e.key - 1], true);
+    else if (e.key === '/') { e.preventDefault(); if (tab !== 'sessions') go('sessions'); $('search').focus(); } else if (e.key === 'r' && !$('syncBtn').disabled) $('syncBtn').click();
   });
   function filtersChanged() {
     $('customRange').classList.toggle('hidden', windowSel.value !== 'custom');

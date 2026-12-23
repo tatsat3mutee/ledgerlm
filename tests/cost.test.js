@@ -72,3 +72,32 @@ describe('getClaudePricing', () => {
     expect(getClaudePricing('')).toBeNull();
   });
 });
+
+describe('pricing overrides', () => {
+  it('merges local override rates, custom models, and updates pricingSignature', async () => {
+    const fs = await import('fs');
+    const os = await import('os');
+    const path = await import('path');
+    const { pricingSignature } = await import('../src/compute/pricing.js');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledgerlm-price-'));
+    const overrideFile = path.join(tmp, 'pricing-override.json');
+    try {
+      fs.writeFileSync(overrideFile, JSON.stringify({
+        claude: { models: { 'claude-opus-4-8': { input: 2.5, output: 12.5 } } },
+        models: { 'ibm/granite-3-8b': { input: 0, output: 0, cacheRead: 0 } },
+      }));
+      const overridden = getClaudePricing('claude-opus-4-8', { pricingOverridePath: overrideFile });
+      expect(overridden).toMatchObject({ input: 2.5, output: 12.5, cacheRead: 0.5 });
+      const custom = getClaudePricing('ibm/granite-3-8b', { pricingOverridePath: overrideFile });
+      expect(custom).toMatchObject({ input: 0, output: 0 });
+      expect(pricingSignature({ pricingOverridePath: overrideFile })).not.toBe(pricingSignature({}));
+
+      // Bad JSON degrades safely to bundled prices without throwing.
+      fs.writeFileSync(overrideFile, '{ invalid json');
+      fs.utimesSync(overrideFile, new Date(Date.now() + 2000), new Date(Date.now() + 2000));
+      expect(getClaudePricing('claude-opus-4-8', { pricingOverridePath: overrideFile }).input).toBe(5);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

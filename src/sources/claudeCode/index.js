@@ -141,8 +141,13 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
     const u = msg.usage;
     const written = outputChars(msg.content);
     if (known) {
-      // The output count grows from line to line while the reply streams: keep the final one.
+      // Counts grow from line to line while the reply streams, and a later line can leave some out.
       known.output = Math.max(known.output, u.output_tokens || 0);
+      known.inputFresh = Math.max(known.inputFresh, u.input_tokens || 0);
+      known.cacheRead = Math.max(known.cacheRead, u.cache_read_input_tokens || 0);
+      known.cacheWrite = Math.max(known.cacheWrite, u.cache_creation_input_tokens || 0);
+      if (u.cache_creation) known.cacheWrite1h = Math.max(known.cacheWrite1h || 0, u.cache_creation.ephemeral_1h_input_tokens || 0);
+      if (tsSec != null && tsSec > (result.lastTs || 0)) result.lastTs = tsSec;
       known.writtenChars += written;
       if (msg.stop_reason) known.finished = true;
       continue;

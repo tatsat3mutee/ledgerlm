@@ -4,6 +4,7 @@
  */
 
 const { getExportRows } = require('../db/queries');
+const { applyPrivacy, isRedacted } = require('./privacy');
 
 const COLUMNS = [
   'source', 'session_id', 'title', 'workspace', 'start_time', 'end_time',
@@ -36,11 +37,14 @@ function cell(row, col) {
 
 /**
  * @param {import('../db/db').Database} db
- * @param {{format:'csv'|'json', source?:string, fromTs?:number, toTs?:number}} opts
+ * @param {{format:'csv'|'json', source?:string, fromTs?:number, toTs?:number, privacyMode?:'off'|'redacted'}} opts
  * @returns {{data:string, mimeType:string, filename:string, rows:number}}
  */
 function buildExport(db, opts = {}) {
-  const rows = getExportRows(db, opts);
+  const rawRows = getExportRows(db, opts);
+  const rows = isRedacted(opts.privacyMode)
+    ? rawRows.map((r) => ({ ...r, ...applyPrivacy(r, 'redacted') }))
+    : rawRows;
   const stamp = new Date().toISOString().slice(0, 10);
 
   if (opts.format === 'csv') {

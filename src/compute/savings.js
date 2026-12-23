@@ -35,7 +35,7 @@ const INSTRUCTION_FILES = {
   opencode: ['AGENTS.md'],
 };
 
-const pricingFor = (model) => getClaudePricing(model) || getOpenAIPricing(model);
+const pricingFor = (model, opts) => getClaudePricing(model, opts) || getOpenAIPricing(model, opts);
 const lighterModel = (model) => (getClaudePricing(model) ? 'claude-sonnet-5-6' : 'gpt-6.2-sol');
 const promptOf = (c) => c.inputFresh + c.cacheRead + c.cacheWrite;
 
@@ -136,7 +136,7 @@ function asCached(call, prevPrompt) {
 const without = (call, tokens) => ({ ...call, cacheRead: call.cacheRead - Math.min(tokens, call.cacheRead) });
 
 /**
- * @param {{source?:string, fromTs?:number, toTs?:number, includeEstimates?:boolean, cacheWriteTtl?:string}} opts
+ * @param {{source?:string, fromTs?:number, toTs?:number, includeEstimates?:boolean, cacheWriteTtl?:string, pricingOverridePath?:string}} opts
  * @returns {{spend:number, total:number, findings:Array, files:Array}}
  */
 function getSavings(db, opts = {}) {
@@ -172,7 +172,7 @@ function getSavings(db, opts = {}) {
   };
 
   const prices = new Map();
-  const priceOf = (model) => { if (!prices.has(model)) prices.set(model, pricingFor(model)); return prices.get(model); };
+  const priceOf = (model) => { if (!prices.has(model)) prices.set(model, pricingFor(model, opts)); return prices.get(model); };
   eachCall(db, opts, (row) => {
     spend += row.cost_usd;
     const pricing = priceOf(row.model);

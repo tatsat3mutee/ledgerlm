@@ -1,4 +1,5 @@
 .vscode/**
+.github/**
 .sdlc/**
 tests/**
 **/*.test.js

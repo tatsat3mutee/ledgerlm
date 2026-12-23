@@ -86,6 +86,9 @@ select { color: var(--vscode-dropdown-foreground, var(--text)); background: var(
 .toggle button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--text); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-bottom: 12px; }
 .legend li { display: inline-flex; align-items: center; gap: 7px; }
+.legend button { display: inline-flex; align-items: center; gap: 7px; padding: 0; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
+.legend button:hover { color: var(--link); text-decoration: underline; }
+kbd { padding: 0 4px; font: inherit; border: 1px solid var(--line); border-radius: 2px; }
 .legend b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .key { width: 10px; height: 10px; border-radius: 2px; flex: none; }
 .chart svg { display: block; width: 100%; overflow: visible; }

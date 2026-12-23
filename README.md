@@ -64,6 +64,7 @@ LedgerLM is **local-first and offline by design**:
 - **No network.** Nothing is uploaded, no analytics, no telemetry, no accounts or sign-in. The extension makes zero outbound requests.
 - **Read-only.** Your AI tool logs, and the instruction files the Savings tab measures (`CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`), are opened read-only; LedgerLM never edits or deletes them.
 - **Local storage only.** All computed data stays in a SQLite file inside VS Code's `globalStorage` on your disk. Uninstalling clears it.
+- **Privacy mode.** Set `ledgerLM.privacyMode` to `redacted` to leave out session titles and show project folders as codes, for example before sharing your screen or an export.
 - **No bundled secrets.** Pricing tables ship with the extension; no API keys are used or required.
 - **Open source.** Audit every line - see the [repository](https://github.com/tatsat3mutee/ledgerlm).
 
@@ -92,6 +93,8 @@ Open the dashboard from the activity-bar icon, the status bar item, or `LedgerLM
 | `ledgerLM.opencodeHome` | `""` | Override `~/.local/share/opencode`. |
 | `ledgerLM.cacheWriteTtl` | `5m` | Cache-write price for Claude Code when a log does not say how long the cache was kept. Newer logs do. |
 | `ledgerLM.showEstimatedCost` | `true` | Include Claude Code / Codex / OpenCode estimates. Off → billed Copilot credits only, everywhere (including budgets). |
+| `ledgerLM.privacyMode` | `off` | `redacted` leaves out session titles and replaces project folders with codes, everywhere. |
+| `ledgerLM.pricingOverridePath` | `""` | A JSON file with your own model prices ([example](docs/pricing-override.example.json)). Applied at the next sync. |
 | `ledgerLM.budget.dailyUSD` / `weeklyUSD` | `0` | Spend thresholds (0 = off); same cost basis as `showEstimatedCost`. |
 | `ledgerLM.clients` | `{}` | Project folders and the client each belongs to. Set from the Clients tab. |
 | `ledgerLM.plans` | `{}` | What you pay each month per tool, in USD. Used to charge clients a share of your plans. |
@@ -104,6 +107,7 @@ Open the dashboard from the activity-bar icon, the status bar item, or `LedgerLM
 - [Architecture](docs/ARCHITECTURE.md) — modules, data flow, schema.
 - [Cost methodology](docs/COST-METHODOLOGY.md) — how cost is computed and the confidence levels.
 - [Tokens & cache](docs/TOKENS-AND-CACHE.md) — token types, cache breaks, and the relationship to VS Code's Agent Debug / Cache Explorer.
+- [Contributing](CONTRIBUTING.md) and [security](SECURITY.md).
 - [Changelog](CHANGELOG.md).
 
 ## License

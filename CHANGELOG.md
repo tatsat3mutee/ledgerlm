@@ -1,6 +1,24 @@
 # Changelog
 
-All notable changes. Versions are `0.x` while in active development.
+All notable changes.
+
+## 1.1.0
+
+This release brings together 1.0.0 and a separate line of work on privacy, pricing and automatic checks.
+
+### Added
+- **Privacy mode** (`ledgerLM.privacyMode`). Leaves out session titles, which come from your prompts, and replaces project folders with codes such as `ws-1a2b3c4d`, in the dashboard, exports, client statements and the database. Projects linked to a client keep their client. Folders that only inherited a client from a parent folder need linking again.
+- **Your own prices** (`ledgerLM.pricingOverridePath`). Point it at a JSON file with negotiated rates or models LedgerLM does not know. It applies to Claude Code, Codex, OpenCode's estimates, and the Savings tab. See `docs/pricing-override.example.json`. A price you set also replaces the listed long-prompt price of that model, unless you give one.
+- Keyboard shortcuts: `1` to `6` for the tabs, `/` to filter sessions, `r` to sync.
+- Click a tool above the chart to see only that tool. Copy a session's ID from its details. Tool errors show as a share of calls.
+- Every change to `main` is now linted, tested and packaged on GitHub. Added `SECURITY.md` and `CONTRIBUTING.md`.
+
+### Fixed
+- Turning on privacy mode rebuilds the database file, so removed titles cannot be read back from it.
+- Input and cache counts that grow while Claude Code streams a reply are kept at their final value, like output.
+- Changed prices now also update OpenCode's estimates.
+- Sessions from tools LedgerLM no longer supports, such as Gemini CLI, are removed.
+- The export command uses the period and tool shown in the dashboard.
 
 ## 1.0.0
 

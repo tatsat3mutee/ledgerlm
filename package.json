@@ -2,7 +2,7 @@
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
   "description": "See what Claude Code, GitHub Copilot, Codex CLI and OpenCode cost you, per project and per client, and what to cut. Reads local logs. Nothing leaves your computer.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -150,6 +150,22 @@
           "default": true,
           "description": "Include API-equivalent cost estimates for Claude Code, Codex, and OpenCode. When off, estimates are excluded everywhere (dashboard, chart, status bar, and budget alerts) and only billed Copilot credits count, since you may pay a flat subscription (or nothing on free tiers) rather than per token."
         },
+        "ledgerLM.privacyMode": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "off",
+            "redacted"
+          ],
+          "default": "off",
+          "description": "Set to \"redacted\" to leave out session titles, which come from your prompts, and to replace project folders with codes such as ws-1a2b3c4d. This applies to the dashboard, exports, client statements and the local database. The database still notes where each log file is, so that you can open it."
+        },
+        "ledgerLM.pricingOverridePath": {
+          "type": "string",
+          "scope": "application",
+          "default": "",
+          "description": "Path to a JSON file on this computer with your own model prices, for example negotiated rates. See docs/pricing-override.example.json. Changes apply at the next sync."
+        },
         "ledgerLM.budget.dailyUSD": {
           "type": "number",
           "default": 0,
@@ -173,10 +189,22 @@
           "type": "object",
           "scope": "application",
           "properties": {
-            "claudeCode": { "type": "number", "minimum": 0 },
-            "copilot": { "type": "number", "minimum": 0 },
-            "codex": { "type": "number", "minimum": 0 },
-            "opencode": { "type": "number", "minimum": 0 }
+            "claudeCode": {
+              "type": "number",
+              "minimum": 0
+            },
+            "copilot": {
+              "type": "number",
+              "minimum": 0
+            },
+            "codex": {
+              "type": "number",
+              "minimum": 0
+            },
+            "opencode": {
+              "type": "number",
+              "minimum": 0
+            }
           },
           "additionalProperties": false,
           "default": {},
@@ -185,8 +213,14 @@
         "ledgerLM.statement.basis": {
           "type": "string",
           "scope": "application",
-          "enum": ["api", "plan"],
-          "enumDescriptions": ["What the tokens would cost at public API prices.", "Each client's share of the monthly prices in ledgerLM.plans."],
+          "enum": [
+            "api",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "What the tokens would cost at public API prices.",
+            "Each client's share of the monthly prices in ledgerLM.plans."
+          ],
           "default": "api",
           "description": "How client statements are charged."
         },
@@ -211,7 +245,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "make:icon": "node scripts/make-icon.js",
-    "build:vsix": "npx @vscode/vsce package --out dist/",
+    "build:vsix": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx @vscode/vsce package --out dist/",
     "install:vscode": "code --install-extension dist/ledgerlm-*.vsix --force",
     "dev:vscode": "npm run build:vsix && npm run install:vscode"
   },
