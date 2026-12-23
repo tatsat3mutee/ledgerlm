@@ -103,3 +103,23 @@ Each saving is the call's cost minus the cost of the same call without the waste
 | Large instruction files | The part of each file above 1,500 tokens, at the cache-read price. File size is estimated at 4 characters per token and uses the file as it is today. |
 
 A prompt that shrank by more than half was compacted or cleared on purpose, so it is not counted as waste. Sub-agent calls and Codex cache misses are not counted either. The cost of writing a handoff note, or of starting a new session, is not subtracted, so treat the total as an upper limit.
+
+## Counting each call once
+
+| Case | Rule |
+|---|---|
+| Claude Code logs one reply on several lines | One call per `message.id`, with the largest output count, because it grows while the reply streams. |
+| A sub-agent's final output count was never logged (older Claude Code) | The text it wrote, at 4 characters per token, if that is more than the logged count. |
+| A Claude Code session is resumed or forked | A `message.id` already counted in another session is skipped. Older files are read first. |
+| Codex repeats a `token_count` | Skipped when the running total has not moved. |
+| Codex writes a `token_usage_record` | Used instead of the `token_count` that follows it. |
+| A Codex session is forked | Records found in the parent session are skipped. Without the parent's file, everything written in one burst at the fork is skipped. |
+| Copilot CLI | One row per request from `session-store.db`; otherwise `session.usage_record` events; otherwise the running totals written when a session closes. |
+| Cache writes with a recorded lifetime | Priced at the 5-minute or 1-hour rate the log gives. The `cacheWriteTtl` setting is used only when it gives none. |
+| Fast mode in Claude Code | Priced at the model's fast rate. If there is no listed fast rate, the call is unpriced. Codex service tiers are not priced yet. |
+
+## Share of a plan
+
+`client's share = plan price for the period x client's usage / all usage of that tool`
+
+The plan price for a period adds up each day's part of its own month, so a full calendar month costs exactly the monthly price. Usage is weighted by API price, not by token count, because output costs far more than cached input.

@@ -11,3 +11,9 @@ scripts/**
 media/demo.gif
 media/demo.mp4
 **/.DS_Store
+media/dashboard-*.png
+media/clients.png
+media/savings.png
+node_modules/sql.js/dist/*
+!node_modules/sql.js/dist/sql-wasm.js
+!node_modules/sql.js/dist/sql-wasm.wasm

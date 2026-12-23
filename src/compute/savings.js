@@ -72,20 +72,42 @@ function readInstructionFile(file) {
   };
 }
 
-function loadCalls(db, opts) {
+const CALL_COLUMNS = ['call_id', 'session_id', 'source', 'model', 'ts', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'cache_write_1h_tokens',
+  'output_tokens', 'cost_usd', 'cost_status', 'is_subagent', 'is_rollup', 'is_fast', 'cache_break_cause'];
+
+/**
+ * Visit every priced call in the window, with the call before it in the same conversation
+ * (`prev_*`), even when that one is outside the window.
+ */
+function eachCall(db, opts, visit) {
+  const { source, fromTs, toTs } = opts;
   const { conds, params } = windowConds('c', opts);
-  conds.push("c.cost_status <> 'unpriced'", 'c.cost_usd > 0');
-  if (opts.includeEstimates === false) conds.push("c.cost_status = 'billed'");
-  // LAG runs before the window filter, so the first call in the window still sees the one before it.
-  return db.query(`
-    SELECT c.*, s.title, s.workspace, s.total_calls AS session_calls, s.output_tokens AS session_output
-    FROM (SELECT x.*,
-        LAG(x.ts) OVER w AS prev_ts, LAG(x.model) OVER w AS prev_model, LAG(x.cache_read_tokens) OVER w AS prev_read,
-        LAG(x.input_tokens + x.cache_read_tokens + x.cache_write_tokens) OVER w AS prev_prompt
-      FROM llm_calls x WINDOW w AS (PARTITION BY x.session_id, x.is_subagent ORDER BY x.call_id)) c
-    JOIN sessions s ON s.session_id = c.session_id
-    WHERE ${conds.join(' AND ')}
-  `, Object.keys(params).length ? params : undefined);
+  const sessions = new Map();
+  db.each('SELECT session_id, title, workspace, total_calls, output_tokens FROM sessions', undefined,
+    ([id, title, workspace, calls, output]) => sessions.set(id, { title, workspace, session_calls: calls, session_output: output }));
+  const inWindow = conds.length ? `WHERE session_id IN (SELECT DISTINCT c.session_id FROM llm_calls c WHERE ${conds.join(' AND ')})` : '';
+  const previous = new Map(); // session + main/sub-agent -> last call
+  const at = Object.fromEntries(CALL_COLUMNS.map((c, i) => [c, i]));
+  db.each(`SELECT ${CALL_COLUMNS.join(', ')} FROM llm_calls ${inWindow} ORDER BY call_id`, conds.length ? params : undefined, (v) => {
+    const key = v[at.session_id] + (v[at.is_subagent] ? '|sub' : '');
+    const before = previous.get(key);
+    previous.set(key, v);
+    if (v[at.cost_status] === 'unpriced' || !(v[at.cost_usd] > 0)) return;
+    if (opts.includeEstimates === false && v[at.cost_status] !== 'billed') return;
+    const ts = v[at.ts];
+    if ((source && v[at.source] !== source) || (fromTs != null && !(ts >= fromTs)) || (toTs != null && !(ts != null && ts <= toTs))) return;
+    const session = sessions.get(v[at.session_id]);
+    if (!session) return;
+    const row = { ...session };
+    CALL_COLUMNS.forEach((c, i) => { row[c] = v[i]; });
+    if (before) {
+      row.prev_ts = before[at.ts];
+      row.prev_model = before[at.model];
+      row.prev_read = before[at.cache_read_tokens];
+      row.prev_prompt = before[at.input_tokens] + before[at.cache_read_tokens] + before[at.cache_write_tokens];
+    }
+    visit(row);
+  });
 }
 
 /** Why the previous prompt was paid for again on this call, or null if it was not (or nobody can act on it). */
@@ -102,10 +124,11 @@ function resendCause(row, call) {
 
 /** The call as it would have looked with the previous prompt still in the cache. */
 function asCached(call, prevPrompt) {
-  let move = Math.min(prevPrompt - call.cacheRead, call.cacheWrite + call.inputFresh);
+  const move = Math.min(prevPrompt - call.cacheRead, call.cacheWrite + call.inputFresh);
   const next = { ...call, cacheRead: call.cacheRead + move };
   const fromWrite = Math.min(move, call.cacheWrite);
   next.cacheWrite -= fromWrite;
+  if (next.cacheWrite1h != null) next.cacheWrite1h = Math.round(next.cacheWrite1h * (call.cacheWrite ? next.cacheWrite / call.cacheWrite : 0));
   next.inputFresh -= move - fromWrite;
   return next;
 }
@@ -130,7 +153,13 @@ function getSavings(db, opts = {}) {
     s.usd += usd;
     f.sessions.set(row.session_id, s);
   };
+  const found = new Map();
   const filesFor = (row) => {
+    const key = row.source + '|' + row.workspace;
+    if (!found.has(key)) found.set(key, findFiles(row));
+    return found.get(key);
+  };
+  const findFiles = (row) => {
     if (!row.workspace || !path.isAbsolute(row.workspace)) return [];
     return (INSTRUCTION_FILES[row.source] || []).map((name) => {
       const full = path.join(row.workspace, name);
@@ -142,27 +171,29 @@ function getSavings(db, opts = {}) {
     }).filter(Boolean);
   };
 
-  for (const row of loadCalls(db, opts)) {
+  const prices = new Map();
+  const priceOf = (model) => { if (!prices.has(model)) prices.set(model, pricingFor(model)); return prices.get(model); };
+  eachCall(db, opts, (row) => {
     spend += row.cost_usd;
-    const pricing = pricingFor(row.model);
-    if (!pricing) continue;
-    const call = { inputFresh: row.input_tokens, cacheRead: row.cache_read_tokens, cacheWrite: row.cache_write_tokens, output: row.output_tokens };
+    const pricing = priceOf(row.model);
+    if (!pricing) return;
+    const call = { inputFresh: row.input_tokens, cacheRead: row.cache_read_tokens, cacheWrite: row.cache_write_tokens, cacheWrite1h: row.cache_write_1h_tokens, fast: !!row.is_fast, output: row.output_tokens };
     const list = (c, p = pricing) => computeCallCost(c, p, { cacheWriteTtl: opts.cacheWriteTtl });
     const base = list(call);
-    if (!(base > 0)) continue;
+    if (!(base > 0)) return;
     const saved = (alternative) => Math.max(0, base - alternative) * (row.cost_usd / base);
 
-    if (row.session_calls <= LIGHT_CALLS && row.session_output <= LIGHT_OUTPUT && pricing.input >= TOP_PRICE) {
-      record('light', row, saved(list(call, pricingFor(lighterModel(row.model)))), promptOf(call) + call.output);
-      continue;
+    if (!row.is_rollup && row.session_calls <= LIGHT_CALLS && row.session_output <= LIGHT_OUTPUT && pricing.input >= TOP_PRICE) {
+      record('light', row, saved(list(call, priceOf(lighterModel(row.model)))), promptOf(call) + call.output);
+      return;
     }
-    if (row.is_subagent) continue;
+    if (row.is_subagent || row.is_rollup) return;
 
     const cause = resendCause(row, call);
     if (cause) {
       const warm = asCached(call, row.prev_prompt);
       record(cause, row, saved(list(warm)), warm.cacheRead - call.cacheRead);
-      continue;
+      return;
     }
     const over = promptOf(call) - CONTEXT_LIMIT;
     if (over > 0) record('context', row, saved(list(without(call, over))), Math.min(over, call.cacheRead));
@@ -176,7 +207,7 @@ function getSavings(db, opts = {}) {
       removed += extra;
       f.saving += Math.max(0, before - list(without(call, removed))) * (row.cost_usd / base);
     }
-  }
+  });
 
   const list = [...findings.values()].map((f) => ({
     ...f, sessionCount: f.sessions.size,

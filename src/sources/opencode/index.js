@@ -1,7 +1,10 @@
 /**
  * @fileoverview OpenCode source: discover session storage and parse usage.
  *
- * Layout (per storage root, global or per-project):
+ * Since version 1.2 OpenCode keeps everything in a SQLite database (see database.js).
+ * Older versions wrote JSON files, which are still read for sessions the database lacks.
+ *
+ * JSON layout (per storage root, global or per-project):
  *   storage/session/info/<sessionID>.json          { id, title, time:{created,updated},
  *                                                    directory?, parentID?, version }
  *   storage/session/message/<sessionID>/<msgID>.json
@@ -16,7 +19,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { getOpencodeStorageRoots } = require('./paths');
+const { getOpencodeDataDir, getOpencodeStorageRoots } = require('./paths');
+const { databaseFiles, discoverDatabase, readMessages } = require('./database');
 
 const SOURCE = 'opencode';
 
@@ -28,13 +32,15 @@ const SOURCE = 'opencode';
  */
 function discover(override) {
   const out = [];
+  for (const file of databaseFiles(getOpencodeDataDir(override))) out.push(...discoverDatabase(file));
+  const inDatabase = new Set(out.map((d) => d.sessionId));
   for (const root of getOpencodeStorageRoots(override)) {
     const msgRoot = path.join(root, 'session', 'message');
     let sessionDirs;
     try { sessionDirs = fs.readdirSync(msgRoot, { withFileTypes: true }); } catch { continue; }
 
     for (const s of sessionDirs) {
-      if (!s.isDirectory()) continue;
+      if (!s.isDirectory() || inDatabase.has('oc:' + s.name)) continue;
       const msgDir = path.join(msgRoot, s.name);
       let msgFiles = [];
       try {
@@ -90,14 +96,18 @@ function parse(msgDir, msgFiles = [], info = {}) {
   const models = new Set();
   const isSubagent = !!info.parentID;
 
-  let files = msgFiles;
-  if (!files.length) {
-    try { files = fs.readdirSync(msgDir).filter((f) => f.endsWith('.json')).map((f) => path.join(msgDir, f)); } catch { return result; }
+  let messages;
+  if (info.dbSession) {
+    messages = readMessages(msgDir, info.dbSession);
+  } else {
+    let files = msgFiles;
+    if (!files.length) {
+      try { files = fs.readdirSync(msgDir).filter((f) => f.endsWith('.json')).map((f) => path.join(msgDir, f)); } catch { return result; }
+    }
+    messages = files.map((file) => { try { return JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { return null; } });
   }
 
-  for (const file of files) {
-    let msg;
-    try { msg = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch { continue; }
+  for (const msg of messages) {
     if (!msg || typeof msg !== 'object') continue;
 
     const ts = msToSec(msg.time && (msg.time.completed || msg.time.created));
@@ -118,7 +128,7 @@ function parse(msgDir, msgFiles = [], info = {}) {
       inputFresh: tk.input || 0, // opencode's input excludes cache reads
       cacheRead: cache.read || 0,
       cacheWrite: cache.write || 0,
-      output: tk.output || 0, // reasoning tokens are already included by providers that bill them
+      output: (tk.output || 0) + (tk.reasoning || 0), // OpenCode reports reasoning separately; both are billed as output
       cost: msg.cost || 0, // recorded by OpenCode (provider list price)
       isSubagent,
     });

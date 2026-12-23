@@ -6,7 +6,7 @@ flowchart TB
         CC["~/.claude/projects/**.jsonl<br/>Claude Code"]
         CP["workspaceStorage/**/main.jsonl + sidecars<br/>GitHub Copilot"]
         CX["~/.codex/sessions/**/rollout-*.jsonl<br/>Codex CLI"]
-        OC["~/.local/share/opencode/**/storage/session/**<br/>OpenCode"]
+        OC["~/.local/share/opencode/opencode.db<br/>OpenCode"]
     end
 
     subgraph sources ["src/sources/* — discover() + parse()"]
@@ -36,7 +36,7 @@ flowchart TB
     LOCK["src/db/lock.js<br/>single-writer lock"] -.-> DB
     DB --> READ["src/db/queries.js · compute/budget.js ·<br/>compute/exportReport.js · watch/watcher.js"]
     READ --> RPC["postMessage RPC — src/shared/rpc.js"]
-    RPC --> UI["src/ui/ webview<br/>cards · deep dive · latest · chart · by-model · sessions"]
+    RPC --> UI["src/ui/ webview<br/>overview · clients · savings · sessions · models · tools"]
 ```
 
 ## Modules
@@ -46,12 +46,18 @@ flowchart TB
 | `src/extension.js` | Activation, writer/reader role, RPC handlers, status bar, budget alerts, watcher wiring, export command. |
 | `src/sources/<source>/index.js` | Discover sessions and parse logs into the normalized call shape (+ tool events). |
 | `src/sources/<source>/paths.js` | Resolve each tool's log location cross-platform. |
+| `src/sources/opencode/database.js` | Read OpenCode's SQLite store, both table generations. |
+| `src/sources/copilot/cli.js` | Copilot CLI: session store, usage records, and session totals. |
+| `src/utils/sqliteFile.js` | Read another tool's live SQLite file, including its WAL, without changing it. |
 | `src/sources/toolEvents.js` | Roll per-invocation tool events up into per-name summaries. |
 | `src/sources/claudeCode/pricing.json` | Bundled Anthropic per-model prices with provenance (update when prices change). |
 | `src/sources/codex/pricing.json` | Bundled OpenAI per-model prices with provenance (update when prices change). |
 | `src/compute/cost.js` | Source-agnostic per-call cost from a pricing record (cache tiers, long-context tiers). |
 | `src/compute/pricing.js` | Exact-id Claude + OpenAI pricing lookups and the pricing fingerprint. |
 | `src/compute/confidence.js` | The single rule turning billed/estimate/unpriced call counts into a confidence level. |
+| `src/compute/overview.js` | The Overview and sidebar numbers, from one pass over the window. |
+| `src/compute/clients.js` | Folder-to-client links, cost per client, plan shares, and statements. |
+| `src/compute/savings.js` | Avoidable spend, and the instruction files sent with every request. |
 | `src/compute/budget.js` | Today/week spend (estimates optional) + one-shot budget alerts. |
 | `src/compute/exportReport.js` | CSV/JSON export rows (same query as the dashboard). |
 | `src/db/db.js` | sql.js connection, atomic persistence, read-only reload, migrations. |

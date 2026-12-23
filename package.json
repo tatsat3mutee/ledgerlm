@@ -1,8 +1,8 @@
 {
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
-  "description": "Local token usage and cache analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode. No cloud sync, no telemetry, and no outbound requests.",
-  "version": "0.11.0",
+  "description": "See what Claude Code, GitHub Copilot, Codex CLI and OpenCode cost you, per project and per client, and what to cut. Reads local logs. Nothing leaves your computer.",
+  "version": "1.0.0",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -143,7 +143,7 @@
             "1h"
           ],
           "default": "5m",
-          "description": "Cache-write pricing tier for Claude Code USD estimates (5-minute or 1-hour cache-write rate from the bundled price table). Changing it recalculates stored estimates."
+          "description": "Cache-write price used for Claude Code estimates when a log does not say how long the cache was kept. Newer logs record it, and then this setting is not used."
         },
         "ledgerLM.showEstimatedCost": {
           "type": "boolean",
@@ -168,6 +168,27 @@
           },
           "default": {},
           "markdownDescription": "Project folders and the client each belongs to, for example `{ \"/work/acme-api\": \"Acme\" }`. Folders inside a listed folder belong to the same client. You can also set these in the dashboard's Clients tab."
+        },
+        "ledgerLM.plans": {
+          "type": "object",
+          "scope": "application",
+          "properties": {
+            "claudeCode": { "type": "number", "minimum": 0 },
+            "copilot": { "type": "number", "minimum": 0 },
+            "codex": { "type": "number", "minimum": 0 },
+            "opencode": { "type": "number", "minimum": 0 }
+          },
+          "additionalProperties": false,
+          "default": {},
+          "description": "What you pay each month for each tool, in US dollars. Used to charge clients a share of your subscriptions. You can also set these in the dashboard's Clients tab."
+        },
+        "ledgerLM.statement.basis": {
+          "type": "string",
+          "scope": "application",
+          "enum": ["api", "plan"],
+          "enumDescriptions": ["What the tokens would cost at public API prices.", "Each client's share of the monthly prices in ledgerLM.plans."],
+          "default": "api",
+          "description": "How client statements are charged."
         },
         "ledgerLM.statement.markupPercent": {
           "type": "number",

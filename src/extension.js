@@ -13,8 +13,9 @@ const { fullSync } = require('./db/sync');
 const queries = require('./db/queries');
 const { getBudgetStatus, checkBudgets } = require('./compute/budget');
 const { buildExport } = require('./compute/exportReport');
-const { getClientReport, assignClient, buildStatement } = require('./compute/clients');
+const { getClientReport, assignClient, buildStatement, getStatement } = require('./compute/clients');
 const { getSavings, HANDOFF_PROMPT } = require('./compute/savings');
+const { getOverview, getSourceStatus } = require('./compute/overview');
 const { Watcher } = require('./watch/watcher');
 const { createHostRpc } = require('./shared/rpc');
 const { setGlobalStorageBase } = require('./sources/copilot/paths');
@@ -38,12 +39,14 @@ const VIEWS = {
 /** Settings whose change requires a (re)sync or cost recalculation. */
 const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl'];
 /** Settings that only change how existing data is displayed. */
-const DISPLAY_KEYS = ['clients', 'statement.markupPercent', 'showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
+const DISPLAY_KEYS = ['clients', 'plans', 'statement.basis', 'statement.markupPercent', 'showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
 const READER_POLL_MS = 2000;
+const COPILOT_LOG_SETTING = 'github.copilot.chat.agentDebugLog.fileLogging.enabled';
 
 let db = null;
 let writerLock = null;
 let panel = null;
+let sidebar = null;
 let rpc = null;
 let watcher = null;
 let statusBar = null;
@@ -85,18 +88,30 @@ function readConfig() {
 }
 
 /**
- * Folder -> client map. Only the user setting is read (it is application-scoped), so a
- * repository's own .vscode/settings.json can never change who is billed.
+ * A setting that affects billing. Only the user's own value is read (these settings are
+ * application-scoped), so a repository's .vscode/settings.json can never change who is billed.
  */
-function readClients() {
-  const i = vscode.workspace.getConfiguration(CONFIG_NS).inspect('clients');
-  return { ...((i && i.globalValue) || {}) };
+function readUserSetting(key, fallback) {
+  const i = vscode.workspace.getConfiguration(CONFIG_NS).inspect(key);
+  return i && i.globalValue !== undefined ? i.globalValue : fallback;
+}
+const writeUserSetting = (key, value) => vscode.workspace.getConfiguration(CONFIG_NS).update(key, value, vscode.ConfigurationTarget.Global);
+const readClients = () => ({ ...readUserSetting('clients', {}) });
+const readMarkup = () => Number(readUserSetting('statement.markupPercent', 0)) || 0;
+const readBasis = () => (readUserSetting('statement.basis', 'api') === 'plan' ? 'plan' : 'api');
+
+const statementOptions = () => ({ markupPercent: readMarkup(), basis: readBasis(), plans: readUserSetting('plans', {}), includeEstimates: includeEstimates() });
+
+/** Each tool's sessions, whether it is turned on, and whether Copilot is keeping logs at all. */
+function sourceStatus(cfg) {
+  const enabled = Array.isArray(cfg.sources) ? cfg.sources : [];
+  return getSourceStatus(db).map((s) => ({
+    ...s, enabled: enabled.includes(s.source),
+    ...(s.source === 'copilot' ? { loggingOn: vscode.workspace.getConfiguration().get(COPILOT_LOG_SETTING) === true } : {}),
+  }));
 }
 
-function readMarkup() {
-  const i = vscode.workspace.getConfiguration(CONFIG_NS).inspect('statement.markupPercent');
-  return Number(i && i.globalValue) || 0;
-}
+const includeEstimates = () => readConfig().showEstimatedCost !== false;
 
 let ready = Promise.resolve();
 
@@ -117,7 +132,7 @@ async function activate(context) {
   // Status bar
   statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusBar.command = COMMANDS.openPanel;
-  statusBar.text = '$(telescope) LedgerLM';
+  statusBar.text = '$(graph) LedgerLM';
   statusBar.tooltip = 'Open LedgerLM';
   statusBar.show();
   context.subscriptions.push(statusBar);
@@ -178,9 +193,12 @@ async function activate(context) {
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider(VIEWS.panel, {
       resolveWebviewView(view) {
+        sidebar = view;
         view.webview.options = { enableScripts: true };
-        view.webview.html = sidebarHtml(view.webview);
+        refreshSidebar();
         view.webview.onDidReceiveMessage(() => vscode.commands.executeCommand(COMMANDS.openPanel));
+        view.onDidChangeVisibility(refreshSidebar);
+        view.onDidDispose(() => { sidebar = null; });
       }
     })
   );
@@ -342,11 +360,12 @@ function reportSyncResult(result) {
 }
 
 function updateStatusBar() {
+  refreshSidebar();
   if (!statusBar || !db || !db.db) return;
   try {
     const b = getBudgetStatus(db, readConfig());
     const usd = (p) => (p.hasEstimates ? '≈' : '') + formatUSD(p.usd);
-    statusBar.text = `$(telescope) ${formatTokens(b.day.tokens)} tok · ${usd(b.day)} today`;
+    statusBar.text = `$(graph) ${usd(b.day)} today`;
     const overDay = b.day.limit > 0 && b.day.usd >= b.day.limit;
     statusBar.backgroundColor = overDay ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
     const basis = b.includeEstimates
@@ -393,10 +412,9 @@ async function exportReport({ format = 'csv', source, fromTs, toTs } = {}) {
 /** Save one client's usage statement (HTML to print or save as PDF, or CSV). */
 async function exportStatement({ client, format, source, fromTs, toTs } = {}) {
   const fmt = format === 'csv' ? 'csv' : 'html';
-  const cfg = readConfig();
   const out = buildStatement(db, readClients(), {
     ...queries.normalizeFilter({ source, fromTs, toTs }),
-    client: String(client || ''), format: fmt, markupPercent: readMarkup(), includeEstimates: cfg.showEstimatedCost !== false,
+    client: String(client || ''), format: fmt, ...statementOptions(),
   });
   const uri = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(path.join(require('os').homedir(), out.filename)),
@@ -422,24 +440,23 @@ function showPanel(context) {
 
   // Handlers wait for the database so a panel opened during startup never sees an error.
   const handle = (method, fn) => rpc.handle(method, async (params) => { await ready; return fn(params || {}); });
-  const includeEstimates = () => readConfig().showEstimatedCost !== false;
 
-  handle('getDashboard', (p) => {
+  handle('getStatus', () => ({ showEstimatedCost: includeEstimates(), readOnly: !db.writable }));
+  handle('getOverview', (p) => {
     const cfg = readConfig();
-    const f = queries.normalizeFilter(p);
-    const showEstimatedCost = cfg.showEstimatedCost !== false;
     return {
-      totals: queries.getTotals(db, f),
+      ...getOverview(db, { ...queries.normalizeFilter(p), compare: p.compare ? queries.normalizeFilter(p.compare) : undefined, bucket: p.bucket },
+        { clients: readClients(), plans: readUserSetting('plans', {}), includeEstimates: includeEstimates() }),
       budget: getBudgetStatus(db, cfg),
-      daily: queries.getDailySeries(db, f),
-      models: queries.getModelBreakdown(db, f),
-      latest: queries.getLatestSession(db, { ...f, includeEstimates: showEstimatedCost }),
-      cache: queries.getCacheStats(db, f),
-      settings: { showEstimatedCost },
-      status: { readOnly: !db.writable, syncing },
-      workspaceFolders: (vscode.workspace.workspaceFolders || []).map((wf) => wf.uri.fsPath),
+      sources: sourceStatus(cfg),
+      settings: { showEstimatedCost: includeEstimates() },
     };
   });
+  handle('getModels', (p) => {
+    const f = queries.normalizeFilter(p);
+    return { models: queries.getModelBreakdown(db, f), cache: queries.getCacheStats(db, f) };
+  });
+  handle('openCopilotSetting', () => vscode.commands.executeCommand('workbench.action.openSettings', COPILOT_LOG_SETTING));
   handle('getSessions', (p) => {
     const opts = {
       ...queries.normalizeFilter(p),
@@ -451,13 +468,25 @@ function showPanel(context) {
   });
   handle('getSessionModels', (p) => queries.getSessionModels(db, p.sessionId, queries.normalizeFilter(p)));
   handle('getToolUsage', (p) => queries.getToolUsage(db, queries.normalizeFilter(p)));
-  handle('getClients', (p) => ({
-    ...getClientReport(db, readClients(), queries.normalizeFilter(p)),
-    markupPercent: readMarkup(),
-  }));
+  handle('getClients', (p) => {
+    const f = queries.normalizeFilter(p);
+    const report = getClientReport(db, readClients(), f);
+    // What each statement will say, which differs from the usage cost with plan shares or handling.
+    for (const c of report.clients) c.charge = getStatement(db, readClients(), { ...f, client: c.client, ...statementOptions() }).total / 100;
+    return { ...report, markupPercent: readMarkup(), basis: readBasis(), plans: { ...readUserSetting('plans', {}) } };
+  });
   handle('setClient', async ({ workspace, client }) => {
     const next = assignClient(readClients(), workspace, client);
-    await vscode.workspace.getConfiguration(CONFIG_NS).update('clients', next, vscode.ConfigurationTarget.Global);
+    await writeUserSetting('clients', next);
+    return { ok: true };
+  });
+  handle('setBilling', async ({ basis, plan, monthly }) => {
+    if (basis) await writeUserSetting('statement.basis', basis === 'plan' ? 'plan' : 'api');
+    if (queries.SOURCES.includes(plan)) {
+      const next = { ...readUserSetting('plans', {}) };
+      if (monthly > 0) next[plan] = monthly; else delete next[plan];
+      await writeUserSetting('plans', next);
+    }
     return { ok: true };
   });
   handle('exportStatement', (p) => exportStatement(p));
@@ -521,22 +550,46 @@ function panelHtml(webview, context) {
   return html;
 }
 
+const escapeHtml = (v) => String(v ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+/** The sidebar: this month at a glance, and a way into the dashboard. */
 function sidebarHtml(webview) {
   const nonce = require('crypto').randomBytes(16).toString('base64');
-  return `<!DOCTYPE html><html><head><meta charset="UTF-8">
+  let content = '<p class="muted">Reading your logs.</p>';
+  if (db && db.db) {
+    const cfg = readConfig();
+    const now = new Date();
+    const o = getOverview(db, { fromTs: Math.floor(new Date(now.getFullYear(), now.getMonth(), 1).getTime() / 1000) }, { includeEstimates: includeEstimates() });
+    const spent = o.totals.reduce((a, t) => a + t.cost_usd - (includeEstimates() ? 0 : t.estimate_usd), 0);
+    const today = getBudgetStatus(db, cfg).day;
+    const top = o.projects.rows.filter((p) => p.usd > 0).slice(0, 4);
+    content = `<p class="muted">${escapeHtml(now.toLocaleDateString(undefined, { month: 'long' }))}, so far</p><p class="amount">${formatUSD(spent)}</p>
+      <dl><div><dt>Today</dt><dd>${formatUSD(today.usd)}</dd></div>${top.map((p) => `<div><dt>${escapeHtml(p.project)}</dt><dd>${formatUSD(p.usd)}</dd></div>`).join('')}</dl>`;
+  }
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
   <style>
-    body{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;padding:16px;text-align:center;font-family:var(--vscode-font-family);color:var(--vscode-foreground)}
-    button{margin-top:10px;padding:6px 12px;cursor:pointer}
+    body{margin:0;padding:14px 20px;font:13px/1.5 var(--vscode-font-family);color:var(--vscode-foreground)}
+    p,dl,dd{margin:0}.muted{color:var(--vscode-descriptionForeground)}
+    .amount{font-size:30px;font-weight:600;line-height:1.2;width:fit-content;padding-bottom:4px;border-bottom:4px double currentColor}
+    dl{margin:16px 0}dl div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.3))}
+    dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}dd{font-weight:600;font-variant-numeric:tabular-nums}
+    button{width:100%;height:28px;font:inherit;cursor:pointer;border:1px solid var(--vscode-contrastBorder,transparent);border-radius:2px;color:var(--vscode-button-foreground);background:var(--vscode-button-background)}
+    button:hover{background:var(--vscode-button-hoverBackground)}
+    button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
   </style></head><body>
-    <h3>LedgerLM</h3>
-    <p>Claude Code, Copilot, Codex, and OpenCode token usage.</p>
-    <button id="open">Open Dashboard</button>
+    ${content}
+    <button id="open" type="button">Open dashboard</button>
     <script nonce="${nonce}">
       const api = acquireVsCodeApi();
       document.getElementById('open').addEventListener('click', () => api.postMessage('open'));
     </script>
   </body></html>`;
+}
+
+function refreshSidebar() {
+  if (!sidebar || !sidebar.visible) return;
+  try { sidebar.webview.html = sidebarHtml(sidebar.webview); } catch (err) { logger.warn('sidebar update failed', err.message); }
 }
 
 function deactivate() {

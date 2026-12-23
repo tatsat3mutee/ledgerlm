@@ -94,20 +94,53 @@ function getClientReport(db, map, opts = {}) {
   };
 }
 
+/** Monthly plan prices by tool; anything that is not a positive number is ignored. */
+function plansFor(plans) {
+  return Object.fromEntries(Object.entries(plans || {}).filter(([s, v]) => SOURCE_NAMES[s] && Number.isFinite(v) && v > 0));
+}
+
+/** What a monthly price comes to over a period: each day costs its share of its own month. */
+function planCost(monthly, fromTs, toTs) {
+  const end = (toTs + 1) * 1000;
+  let total = 0;
+  for (let t = fromTs * 1000; t < end;) {
+    const d = new Date(t);
+    const [y, m, day] = [d.getFullYear(), d.getMonth(), d.getDate()];
+    const next = new Date(y, m, day + 1).getTime();
+    const fullDay = next - new Date(y, m, day).getTime();
+    total += (monthly / new Date(y, m + 1, 0).getDate()) * ((Math.min(next, end) - t) / fullDay);
+    t = next;
+  }
+  return total;
+}
+
 const cents = (usd) => Math.round((usd || 0) * 100);
 
 /**
  * The figures on one client's statement. Amounts are rounded per line and the total is the
  * sum of those lines, so what the client adds up matches what is printed.
+ *
+ * With `basis: 'plan'`, a tool that has a monthly plan price is charged as this client's share
+ * of that price: plan cost for the period x client's usage / all usage of the tool.
  */
-function getStatement(db, map, { client, markupPercent = 0, includeEstimates = true, ...filter }) {
-  const rows = getWorkspaceBreakdown(db, filter).filter((r) => resolveClient(r.workspace, map) === client);
+function getStatement(db, map, { client, markupPercent = 0, includeEstimates = true, basis = 'api', plans, ...filter }) {
+  const all = getWorkspaceBreakdown(db, filter);
+  const rows = all.filter((r) => resolveClient(r.workspace, map) === client);
   if (!rows.length) throw new Error(`No usage for ${client} in this period.`);
+  const firstTs = filter.fromTs ?? Math.min(...rows.map((r) => r.first_ts).filter(Number.isFinite));
+  const lastTs = Math.min(filter.toTs ?? Infinity, Math.floor(Date.now() / 1000));
+  const share = new Map(); // tool -> plan dollars per dollar of usage
+  if (basis === 'plan' && Number.isFinite(firstTs)) {
+    for (const [source, monthly] of Object.entries(plansFor(plans))) {
+      const used = all.reduce((a, r) => a + (r.source === source ? r.cost_usd : 0), 0);
+      if (used > 0) share.set(source, planCost(monthly, firstTs, lastTs) / used);
+    }
+  }
   const lines = new Map();
   for (const r of rows) {
     const project = projectName(r.workspace);
     const key = project + '\0' + r.source;
-    if (!lines.has(key)) lines.set(key, { project, tool: SOURCE_NAMES[r.source] || r.source, ...zero() });
+    if (!lines.has(key)) lines.set(key, { project, source: r.source, tool: SOURCE_NAMES[r.source] || r.source, ...zero() });
     add(lines.get(key), r);
   }
   const items = [...lines.values()].map((l) => ({
@@ -115,22 +148,22 @@ function getStatement(db, map, { client, markupPercent = 0, includeEstimates = t
     tool: l.tool,
     sessions: l.sessions,
     tokens: l.input_tokens + l.cache_read_tokens + l.cache_write_tokens + l.output_tokens,
-    cents: cents(includeEstimates ? l.cost_usd : l.cost_usd - l.estimate_usd),
-    basis: l.estimate_calls === 0 ? (l.billed_calls ? 'Metered' : 'No price')
+    cents: share.has(l.source) ? cents(l.cost_usd * share.get(l.source)) : cents(includeEstimates ? l.cost_usd : l.cost_usd - l.estimate_usd),
+    basis: share.has(l.source) ? 'Share of plan' : l.estimate_calls === 0 ? (l.billed_calls ? 'Metered' : 'No price')
       : !includeEstimates ? 'Estimate hidden' : l.billed_calls ? 'Metered and estimated' : 'Estimated',
   })).sort((a, b) => a.project.localeCompare(b.project) || b.cents - a.cents);
   const total = rows.reduce(add, zero());
   const subtotal = items.reduce((a, i) => a + i.cents, 0);
   const pct = Number.isFinite(markupPercent) ? Math.min(1000, Math.max(0, markupPercent)) : 0;
   const markup = Math.round(subtotal * pct / 100);
-  const firstTs = filter.fromTs ?? Math.min(...rows.map((r) => r.first_ts).filter(Number.isFinite));
-  const lastTs = Math.min(filter.toTs ?? Infinity, Math.floor(Date.now() / 1000));
+  const byPrice = rows.filter((r) => !share.has(r.source)).reduce(add, zero());
   return {
     client, items, subtotal, markupPercent: pct, markup, total: subtotal + markup,
     from: Number.isFinite(firstTs) ? dayKey(firstTs) : null, to: dayKey(lastTs),
-    hasMetered: total.billed_calls > 0,
-    hasEstimates: includeEstimates && total.estimate_calls > 0,
-    hiddenEstimates: !includeEstimates && total.estimate_calls > 0,
+    hasPlanShare: share.size > 0 && rows.some((r) => share.has(r.source)),
+    hasMetered: byPrice.billed_calls > 0,
+    hasEstimates: includeEstimates && byPrice.estimate_calls > 0,
+    hiddenEstimates: !includeEstimates && byPrice.estimate_calls > 0,
     unpricedCalls: total.unpriced_calls, calls: total.calls,
   };
 }
@@ -140,6 +173,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 
 function statementNotes(s) {
   const notes = [];
+  if (s.hasPlanShare) notes.push('Share of plan is this client’s part of a monthly AI subscription, in proportion to usage in this period.');
   if (s.hasEstimates) notes.push('Estimated amounts are the tokens used, priced at the provider’s public API rates. They are not a provider’s bill, and can differ from what was paid under a subscription.');
   if (s.hasMetered) notes.push('Metered amounts are GitHub Copilot credits at their list value. Credits included in a Copilot plan may already cover some of them.');
   if (s.hiddenEstimates) notes.push('Some usage has only an estimated cost and is left out of the amounts.');
@@ -194,4 +228,4 @@ function buildStatement(db, map, { format = 'html', ...opts }) {
   };
 }
 
-module.exports = { resolveClient, assignClient, getClientReport, getStatement, buildStatement, normalizeFolder, projectName };
+module.exports = { resolveClient, assignClient, getClientReport, getStatement, buildStatement, normalizeFolder, projectName, plansFor, planCost };

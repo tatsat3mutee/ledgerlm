@@ -2,21 +2,33 @@
 
 All notable changes. Versions are `0.x` while in active development.
 
-## 0.11.0
+## 1.0.0
+
+### Fixed - numbers that were wrong
+- **Claude Code output was undercounted.** A reply is logged several times while it streams, with a growing output count. LedgerLM kept the first count; it now keeps the last.
+- **Codex was overcounted.** Codex repeats usage records, and copies a session's history when it is forked or spawns a sub-agent. Both are now counted once.
+- **OpenCode was missing.** OpenCode has kept its data in a SQLite database since version 1.2. LedgerLM now reads it, along with the older JSON files.
+- **Copilot sub-agents were missing.** They have their own log files. Chats started without an open folder are now read too.
+- **Resumed Claude Code sessions were counted twice.** A resumed session starts with a copy of the original.
+- **One-hour cache writes** are priced at the one-hour rate when the log records it, and fast mode at its own price.
+- **Cache breaks in Claude Code were missed**, because it records a re-sent prompt as cache writes.
+- OpenCode records $0 when a subscription pays. Those calls are now estimated, like Claude Code and Codex.
 
 ### Added
-- **Cost per client.** The new Clients tab links project folders to clients and shows what each client's work cost across Claude Code, Copilot, Codex, and OpenCode. Folders inside a project follow it. Links are saved in the `ledgerLM.clients` user setting.
-- **Client statements.** Save one client's usage as a printable page or CSV. It lists projects, tools, and amounts, never prompts or folder paths, and says which amounts are estimates. `ledgerLM.statement.markupPercent` adds a separate handling line.
-- **Savings report.** The new Savings tab puts a dollar figure on long sessions, returning after a break, switching models or tools mid-session, small jobs on a top-price model, and large instruction files. No token is counted twice, and savings never exceed what was spent.
-- **Handoff prompt.** Copies a prompt that asks your agent to summarize a long session, so you can continue in a new one.
-- **This month / Last month** time windows.
-- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and Mythos 5.2, and for GPT-6.3 Astra, 6.2 Sol, and 6.1 Terra.
+- **Clients:** link projects to clients, see what each one cost, and save a statement to print or as a CSV. Charge at API prices, or as a share of your monthly plans.
+- **Savings:** a dollar figure for each kind of waste, and a prompt that asks your agent for a handoff note so you can continue in a fresh session.
+- **Copilot CLI** sessions, and archived or compressed Codex sessions.
+- A forecast for the month, and a comparison with the period before.
+- The sidebar shows this month, today, and your top projects.
+- **Connected tools** shows what was found for each tool, and how to turn on Copilot's logs.
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and Mythos 5.2, and GPT-6.3 Astra, 6.2 Sol, and 6.1 Terra.
 
-### Fixed
-- **Cache breaks in Claude Code were missed.** Claude Code records a re-sent prompt as cache writes, which were not checked. Break counts and token impact for Claude Code will go up. A call that kept its history and only added a lot of new text is no longer counted as a break.
+### Changed
+- **New dashboard.** It opens on this month's spend instead of all-time tokens. The daily chart has one scale and shows cost or tokens, not both on two hidden scales.
+- Much faster on long histories.
 
 ### Upgrade notes
-- The parser version is bumped, so existing logs are re-synced once.
+- Logs are read again once after updating. Expect your numbers to change: the old ones were wrong.
 
 ## 0.10.1
 

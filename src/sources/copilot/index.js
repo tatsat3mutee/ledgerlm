@@ -6,11 +6,16 @@
  * Each line is an event; we read `type:"llm_request"` lines:
  *   attrs.{ model, inputTokens, outputTokens, cachedTokens? }, top-level ts (ms).
  * `inputTokens` INCLUDES cached tokens, so fresh = inputTokens - cachedTokens.
+ *
+ * Sub-agents write their own files next to main.jsonl (runSubagent-*.jsonl, searchSubagent-*.jsonl,
+ * title-*.jsonl, ...); their requests are billed too. Chats without an open folder are kept under
+ * globalStorage. Copilot CLI sessions come from cli.js.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { getWorkspaceStoragePaths, decodeWorkspacePath } = require('./paths');
+const cli = require('./cli');
 const { aggregateToolEvents } = require('../toolEvents');
 
 const SOURCE = 'copilot';
@@ -19,6 +24,10 @@ const SOURCE = 'copilot';
 function discover() {
   const out = [];
   for (const base of getWorkspaceStoragePaths()) {
+    // Chats started in a window with no folder open.
+    const loose = path.join(path.dirname(base), 'globalStorage', 'github.copilot-chat', 'debug-logs');
+    out.push(...discoverIn(loose, null));
+
     let hashes;
     try {
       hashes = fs.readdirSync(base, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
@@ -27,27 +36,28 @@ function discover() {
     for (const hash of hashes) {
       const debugLogsDir = path.join(base, hash, 'GitHub.copilot-chat', 'debug-logs');
       if (!fs.existsSync(debugLogsDir)) continue;
-
-      const workspace = readWorkspacePath(path.join(base, hash, 'workspace.json'));
-
-      let sids;
-      try {
-        sids = fs.readdirSync(debugLogsDir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
-      } catch { continue; }
-
-      for (const sid of sids) {
-        const sessionDir = path.join(debugLogsDir, sid);
-        const mainJsonl = path.join(sessionDir, 'main.jsonl');
-        if (!fs.existsSync(mainJsonl)) continue;
-        out.push({
-          source: SOURCE,
-          sessionId: 'cp:' + sid,
-          sourcePath: mainJsonl,
-          workspace,
-          modelsPath: path.join(sessionDir, 'models.json'),
-        });
-      }
+      out.push(...discoverIn(debugLogsDir, readWorkspacePath(path.join(base, hash, 'workspace.json'))));
     }
+  }
+  const inVsCode = new Set(out.map((d) => d.sessionId));
+  return out.concat(cli.discover().filter((d) => !inVsCode.has(d.sessionId)));
+}
+
+function discoverIn(debugLogsDir, workspace) {
+  let sids;
+  try {
+    sids = fs.readdirSync(debugLogsDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  } catch { return []; }
+  const out = [];
+  for (const sid of sids) {
+    const sessionDir = path.join(debugLogsDir, sid);
+    const mainJsonl = path.join(sessionDir, 'main.jsonl');
+    if (!fs.existsSync(mainJsonl)) continue;
+    let subFiles = [];
+    try {
+      subFiles = fs.readdirSync(sessionDir).filter((f) => f.endsWith('.jsonl') && f !== 'main.jsonl').map((f) => path.join(sessionDir, f));
+    } catch { /* main.jsonl alone is fine */ }
+    out.push({ source: SOURCE, sessionId: 'cp:' + sid, sourcePath: mainJsonl, subFiles, workspace, modelsPath: path.join(sessionDir, 'models.json') });
   }
   return out;
 }
@@ -63,18 +73,23 @@ function readWorkspacePath(wsJsonPath) {
 }
 
 /**
- * Parse a Copilot main.jsonl into normalized calls.
+ * Parse a Copilot main.jsonl, and its sub-agent files, into normalized calls.
  * @returns {{title:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, toolEvents:Array, toolUsage:Array}}
  */
-function parse(mainJsonlPath) {
+function parse(mainJsonlPath, subFiles = []) {
   const result = { title: null, calls: [], models: [], firstTs: null, lastTs: null, toolEvents: [], toolUsage: [] };
-  let content;
-  try {
-    content = fs.readFileSync(mainJsonlPath, 'utf-8');
-  } catch {
-    return result;
-  }
   const models = new Set();
+  const seenSpans = new Set();
+  parseFile(mainJsonlPath, null, result, models, seenSpans);
+  for (const f of subFiles) parseFile(f, 'sub:' + path.basename(f), result, models, seenSpans);
+  result.models = [...models];
+  result.toolUsage = aggregateToolEvents(result.toolEvents);
+  return result;
+}
+
+function parseFile(file, stream, result, models, seenSpans) {
+  let content;
+  try { content = fs.readFileSync(file, 'utf-8'); } catch { return; }
 
   const recordUsage = (kind, name, ev) => {
     if (!name) return;
@@ -92,7 +107,7 @@ function parse(mainJsonlPath) {
     let ev;
     try { ev = JSON.parse(line); } catch { continue; }
 
-    if (ev.type === 'user_message' && !result.title) {
+    if (ev.type === 'user_message' && !result.title && !stream) {
       result.title = firstText(ev.attrs && (ev.attrs.text || ev.attrs.message || ev.attrs.content));
     }
 
@@ -106,6 +121,10 @@ function parse(mainJsonlPath) {
 
     if (ev.type !== 'llm_request' || !ev.attrs) continue;
     const a = ev.attrs;
+    if (ev.spanId) {
+      if (seenSpans.has(ev.spanId)) continue; // one request, logged in two files
+      seenSpans.add(ev.spanId);
+    }
     const tsSec = toSec(ev.ts);
     const input = a.inputTokens || 0;
     const cached = a.cachedTokens || 0;
@@ -124,7 +143,8 @@ function parse(mainJsonlPath) {
       aiu: typeof a.copilotUsageNanoAiu === 'number' ? a.copilotUsageNanoAiu : null,
       systemPromptFile: a.systemPromptFile || null, // for cache-break cause (Cache Explorer signal)
       toolsFile: a.toolsFile || null,
-      isSubagent: false,
+      isSubagent: !!stream,
+      stream: stream || 'main',
     });
 
     if (tsSec != null) {
@@ -133,9 +153,6 @@ function parse(mainJsonlPath) {
     }
   }
 
-  result.models = [...models];
-  result.toolUsage = aggregateToolEvents(result.toolEvents);
-  return result;
 }
 
 function toSec(ms) {

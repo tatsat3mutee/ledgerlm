@@ -16,6 +16,7 @@ const { getClaudeProjectsDir } = require('./paths');
 const { aggregateToolEvents } = require('../toolEvents');
 
 const SOURCE = 'claudeCode';
+const CHARS_PER_TOKEN = 4;
 
 /**
  * Discover Claude Code sessions. One descriptor per <uuid>.jsonl, with any
@@ -44,14 +45,7 @@ function discover(override) {
       const uuid = e.name.slice(0, -'.jsonl'.length);
       const mainPath = path.join(projDir, e.name);
       const subDir = path.join(projDir, uuid, 'subagents');
-      const subFiles = [];
-      try {
-        if (fs.existsSync(subDir)) {
-          for (const s of fs.readdirSync(subDir)) {
-            if (s.endsWith('.jsonl')) subFiles.push(path.join(subDir, s));
-          }
-        }
-      } catch { /* ignore */ }
+      const subFiles = listJsonl(subDir);
 
       out.push({
         source: SOURCE,
@@ -62,7 +56,20 @@ function discover(override) {
       });
     }
   }
-  return out;
+  // A resumed or forked session starts with a copy of the original's messages. Reading older
+  // files first keeps those messages with the session that paid for them.
+  const modified = new Map(out.map((d) => [d, mtimeOf(d.sourcePath)]));
+  return out.sort((a, b) => modified.get(a) - modified.get(b));
+}
+
+function mtimeOf(file) { try { return fs.statSync(file).mtimeMs; } catch { return 0; } }
+
+/** Every .jsonl under a folder (sub-agent transcripts can be grouped in sub-folders). */
+function listJsonl(dir, depth = 0) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.flatMap((e) => (e.isDirectory() ? (depth < 4 ? listJsonl(path.join(dir, e.name), depth + 1) : [])
+    : e.name.endsWith('.jsonl') ? [path.join(dir, e.name)] : []));
 }
 
 /**
@@ -76,11 +83,19 @@ function discover(override) {
 function parse(mainPath, subFiles = []) {
   const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, toolEvents: [], toolUsage: [] };
   const models = new Set();
-  const seen = new Set(); // dedupe assistant messages by message.id
+  const seen = new Map(); // message.id -> its call, so later lines of one reply update it
   const toolUses = new Map(); // tool_use id -> event (to attach tool_result errors)
 
   parseFile(mainPath, false, result, models, seen, toolUses);
   for (const sf of subFiles) parseFile(sf, true, result, models, seen, toolUses);
+
+  // Older versions never wrote a sub-agent's final output count, only the first streamed one.
+  // The text it produced is in the log, so use that as the floor.
+  for (const c of result.calls) {
+    if (c.isSubagent && !c.finished) c.output = Math.max(c.output, Math.round(c.writtenChars / CHARS_PER_TOKEN));
+    delete c.writtenChars;
+    delete c.finished;
+  }
 
   result.models = [...models];
   result.toolUsage = aggregateToolEvents(result.toolEvents);
@@ -116,27 +131,45 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
     const id = msg.id || ev.uuid;
     const parsedTs = ev.timestamp ? Math.floor(Date.parse(ev.timestamp) / 1000) : null;
     const tsSec = Number.isFinite(parsedTs) ? parsedTs : null;
-    const repeated = !!(id && seen.has(id));
+    const known = id ? seen.get(id) : undefined;
+    const repeated = !!known;
 
     // One response is split across several lines sharing message.id, each carrying some
     // content blocks: record tool_use from every line, but usage only once.
     recordToolUse(msg.content, tsSec, result.toolEvents, toolUses, repeated);
-    if (repeated) continue;
-    if (id) seen.add(id);
 
     const u = msg.usage;
+    const written = outputChars(msg.content);
+    if (known) {
+      // The output count grows from line to line while the reply streams: keep the final one.
+      known.output = Math.max(known.output, u.output_tokens || 0);
+      known.writtenChars += written;
+      if (msg.stop_reason) known.finished = true;
+      continue;
+    }
     const model = msg.model || 'unknown';
-    models.add(model);
-    result.calls.push({
+    const perTtl = u.cache_creation;
+    const call = {
       ts: tsSec,
       model,
+      messageId: id || null,
       inputFresh: u.input_tokens || 0,
       cacheRead: u.cache_read_input_tokens || 0,
       cacheWrite: u.cache_creation_input_tokens || 0,
+      // null = the log does not say how long the cache lasts, so the user's setting decides
+      cacheWrite1h: perTtl && typeof perTtl === 'object' ? (perTtl.ephemeral_1h_input_tokens || 0) : null,
+      fast: u.speed === 'fast',
       output: u.output_tokens || 0,
+      writtenChars: written,
+      finished: !!msg.stop_reason,
       isSubagent: isSubagentFile || ev.isSidechain === true,
       stream: fileStream || (ev.isSidechain === true ? 'side:' + (ev.agentId || '') : 'main'),
-    });
+    };
+    if (id) seen.set(id, call);
+    // "<synthetic>" marks a message Claude Code wrote itself, such as an error notice.
+    if (model === '<synthetic>' && !(call.inputFresh + call.cacheRead + call.cacheWrite + call.output)) continue;
+    models.add(model);
+    result.calls.push(call);
 
     if (tsSec != null) {
       if (result.firstTs == null || tsSec < result.firstTs) result.firstTs = tsSec;
@@ -168,6 +201,13 @@ function recordToolUse(content, tsSec, events, toolUses, repeatedMessage) {
     events.push(event);
     if (block.id) toolUses.set(block.id, event);
   }
+}
+
+/** Characters the model wrote in these content blocks (text and tool input). */
+function outputChars(content) {
+  if (!Array.isArray(content)) return 0;
+  return content.reduce((a, b) => a + (!b ? 0 : b.type === 'text' ? String(b.text || '').length
+    : b.type === 'tool_use' ? JSON.stringify(b.input || {}).length : 0), 0);
 }
 
 /** Mark tool invocations whose tool_result reports an error. */

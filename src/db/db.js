@@ -12,6 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const initSqlJs = require('sql.js');
+const { setSqlJs } = require('../utils/sqliteFile');
 
 const DB_FILENAME = 'ai-cost.db';
 
@@ -43,6 +44,7 @@ class Database {
 
   async init() {
     this.SQL = await loadSqlJs();
+    setSqlJs(this.SQL);
     this._load();
     if (this.writable) this._persist();
   }
@@ -108,6 +110,11 @@ class Database {
     }
     addColumn('llm_calls', 'cache_break', 'INTEGER DEFAULT 0');
     addColumn('llm_calls', 'cache_break_cause', 'TEXT');
+    addColumn('llm_calls', 'cache_write_1h_tokens', 'INTEGER');
+    addColumn('llm_calls', 'is_fast', 'INTEGER DEFAULT 0');
+    addColumn('llm_calls', 'is_rollup', 'INTEGER DEFAULT 0');
+    addColumn('llm_calls', 'message_id', 'TEXT');
+    this.db.run('CREATE INDEX IF NOT EXISTS idx_calls_message ON llm_calls(message_id)');
     this._migrateToolUsage();
   }
 
@@ -148,6 +155,18 @@ class Database {
       const rows = [];
       while (stmt.step()) rows.push(stmt.getAsObject());
       return rows;
+    } finally {
+      stmt.free();
+    }
+  }
+
+  /** Visit rows as plain arrays, in column order. Much faster than query() for many rows. */
+  each(sql, params, visit) {
+    this._assertReady();
+    const stmt = this.db.prepare(sql);
+    try {
+      if (params) stmt.bind(params);
+      while (stmt.step()) visit(stmt.get());
     } finally {
       stmt.free();
     }

@@ -1,84 +1,61 @@
 # LedgerLM - AI Usage & Cost
 
-> AI usage and cost tracking for Claude Code, GitHub Copilot, Codex CLI, and OpenCode - fully local.
+> See what Claude Code, GitHub Copilot, Codex CLI, and OpenCode cost you, what each client cost you, and what to cut. Everything stays on your computer.
 
-A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, Codex CLI, and OpenCode** in one place. LedgerLM is token-first, with cost shown only when the data is reliable. It includes a tabbed dashboard (Overview / Sessions / Models / Agents & Tools), time-window filtering, token/cache deep dives, cache-break impact, agent & tool usage analytics, budgets, live updates, and CSV/JSON export.
+![LedgerLM overview: spend this month, cost per day by tool, and where it went](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/dashboard-dark.png)
 
-![LedgerLM demo - a tour of the Overview, Sessions, Models, and Agents & Tools tabs](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/demo.gif)
+LedgerLM is a VS Code extension. It reads the logs your AI coding tools already keep, so there is no account, no proxy, and no setup.
 
-![LedgerLM dashboard - unified token, cache, and cost analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/dashboard-dark.png)
+## What it does
 
-<sub>The LedgerLM panel: per-source cards, token & cache deep dive, latest session, budgets, daily usage chart, and a by-model breakdown. It also follows your VS Code light theme:</sub>
+- **Overview.** What you spent this month, where you are heading, how that compares with last month, and which projects and models it went on.
+- **Clients.** Link projects to clients and see what each one cost across all four tools. Save a statement to print or as a CSV. Statements show projects, tools, and amounts, never prompts or folder paths.
+- **Savings.** Dollar amounts for the waste you can fix: long sessions, returning after a break, switching models midway, small jobs on a top-price model, and large `CLAUDE.md` or `AGENTS.md` files.
+- **Sessions, models, agents and tools.** Search and sort every session, and see tokens, cache use, tool errors, and sub-agents.
+- **Budgets.** Set a daily or weekly amount and get one warning when you pass it.
 
-![LedgerLM dashboard in a light VS Code theme](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/dashboard-light.png)
+![Cost per client, with statements to save](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/clients.png)
 
-## 100% local - no cloud, no telemetry
+![Savings: what to change and what it would save](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/savings.png)
 
-**Your data never leaves your machine.** LedgerLM reads the log files your AI tools already write to disk, computes everything **locally**, and stores results in a local SQLite file inside VS Code's own storage. There are **no servers, no accounts, no outbound network calls, and no telemetry**. Source logs are opened **read-only** and are never modified.
+It follows your VS Code theme:
 
-> Token-first by design. AI tools do not bill the same way - Copilot meters *premium-request credits*, Claude Code is commonly a *flat subscription*, and Codex rides on a *ChatGPT plan*. LedgerLM prioritizes **tokens and cache behavior** (always exact) and shows USD only when confidence is clear. See [Cost methodology](docs/COST-METHODOLOGY.md).
+![LedgerLM in a light theme](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/dashboard-light.png)
 
----
+## Charging clients
 
-## Features
+Open the **Clients** tab, type a client name next to a project, and press Enter. Folders inside that project follow it. Choose **Last month** for a monthly statement.
 
-### Unified dashboard
-- **Per-source cards** - tokens, cost (with confidence), credits, and cache-hit for Claude Code, Copilot, Codex, and OpenCode side by side.
-- **Time window** - All time / 1h / 3h / 6h / 12h / 24h / 48h / 7 days / custom date range; filters every panel *and* the export the same way (by when each call happened). Sessions that cross the window boundary show their in-window part, with the whole-session size noted.
-- **Source selector** - a dropdown to focus on one tool (Claude Code, Copilot, Codex, OpenCode) or all at once.
-- **Daily chart** - stacked token bars per source + a combined cost line.
+There are two ways to charge:
 
-### Token & cache deep dive
-- **Token breakdown** - fresh input · cached read · cache write · output, as a proportion bar with counts and %.
-- **Cache efficiency**, **tokens served from cache**, **cache writes**, and **cache breaks** (when a warm prompt cache was lost). See [Tokens & cache](docs/TOKENS-AND-CACHE.md).
-- **By-model table** - per-model token split + color-coded cache-hit; `sub` badge for sub-agent calls; `⚠ no price` / `⚠ N% unpriced` when some calls have no reliable price.
+- **At API prices:** what the tokens would cost at the provider's public prices.
+- **As a share of your plans:** enter what you pay each month for each tool, and each client is charged for their part of it, by usage. Use this if you are on a flat subscription.
 
-### Sessions
-- **Latest Session** panel - the most recently active session in the window + per-model mini-table, auto-refreshing.
-- **All sessions** - paged, searchable, sortable list; **click a row (or press Enter)** to expand an inline per-model breakdown. `sub` / `⚠` badges.
+LedgerLM reads the logs on one computer, so it covers one developer's work. It does not combine a team's usage.
 
-### Agents, tools, skills & hooks
-- **Subagents** - which agents ran (and how often, across how many sessions).
-- **Tools** - per-tool call counts, error counts, and average execution time.
-- **Skills & hooks** - skill invocations and hook executions with timing, so you can spot slow hooks.
+## How accurate is it?
 
-![LedgerLM Agents & Tools tab - subagent, tool, skill, and hook usage analytics](https://raw.githubusercontent.com/tatsat3mutee/ledgerlm/main/media/agents-tools.png)
+AI tools' logs are easy to miscount. LedgerLM handles the cases that commonly go wrong: replies logged several times while they stream, history copied when a session is resumed or forked, usage records that repeat, sub-agents with files of their own, and cache writes that cost more when they are kept for an hour.
 
-### Cost - only when trustworthy
-- **Copilot** -> premium-request **AI credits** (`copilotUsageNanoAiu`, $0.01/credit).
-- **Claude Code / Codex** -> **≈ API-equivalent estimate** from bundled per-model price tables (you likely pay a flat subscription, so it is labeled `est`). Models not in the table are never priced by a "similar" model.
-- **OpenCode** -> the **per-message cost OpenCode itself records** (provider list price) - shown as an estimate since it is not a bill.
-- **`≥`** marks a lower bound (some calls have no reliable price); **`—`** means no reliable cost, so tokens are shown instead.
-- **`ledgerLM.showEstimatedCost: false`** removes estimates everywhere - cells, totals, chart, status bar, and budgets.
+`scripts/sample-data.js` writes logs for all four tools with known totals, and the tests check that every token is counted exactly once. You can run other trackers on the same folder to compare.
 
-### Budgets, live, export
-- **Budget alerts** - daily/weekly USD thresholds; one VS Code warning per period; status bar shows today's tokens / USD.
-- **Live tracking** - watches all log roots (`fs.watch`) and refreshes within ~2s as you work. With several VS Code windows open, one window syncs and the others show its results read-only.
-- **Export** - CSV/JSON of exactly the sessions and numbers shown for the current window and source, including cost confidence and billed/estimate split.
+- **Claude Code, Codex, OpenCode:** estimates at public API prices, from bundled price tables. If you pay a flat subscription, your bill is different.
+- **Copilot:** the credits Copilot records, at $0.01 each. Credits included in your plan may already cover them.
+- **Models without a known price** are never guessed. Their tokens are counted, and the cost says "at least".
 
----
+See [Cost methodology](docs/COST-METHODOLOGY.md) and [Tokens and cache](docs/TOKENS-AND-CACHE.md).
 
-## Where the data comes from / where it's stored
+## Where the data comes from
 
-| | Claude Code | GitHub Copilot | Codex CLI | OpenCode |
-|---|---|---|---|---|
-| Source logs (read-only) | `~/.claude/projects/<cwd>/<uuid>.jsonl` (+ `…/<uuid>/subagents/agent-*.jsonl`) | VS Code `workspaceStorage/<hash>/GitHub.copilot-chat/debug-logs/<sid>/main.jsonl` (+ `system_prompt_*.json`, `tools_*.json`, `models.json`) | `~/.codex/sessions/<Y>/<M>/<D>/rollout-*.jsonl` | `~/.local/share/opencode/**/storage/session/message/<sid>/*.json` (+ `session/info/<sid>.json`) |
-| Per-call usage | `message.usage.{input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens}` | `attrs.{inputTokens, cachedTokens, outputTokens, copilotUsageNanoAiu, systemPromptFile, toolsFile}` | `token_count` events: `{input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens}` | `tokens.{input, output, reasoning, cache.{read, write}}` |
-| Cost signal | bundled Anthropic price table → estimate | `copilotUsageNanoAiu` → credits → USD | bundled OpenAI price table → estimate | `cost` recorded per message → estimate |
+| Tool | Read from |
+|---|---|
+| Claude Code | `~/.claude/projects`, including sub-agent files |
+| GitHub Copilot in VS Code | Copilot's debug logs. Turn on `github.copilot.chat.agentDebugLog.fileLogging.enabled` for Copilot to keep them |
+| Copilot CLI | `~/.copilot/session-store.db` and `~/.copilot/session-state` |
+| Codex CLI | `~/.codex/sessions` and `~/.codex/archived_sessions` |
+| OpenCode | `~/.local/share/opencode/opencode.db`, and the JSON files older versions wrote |
 
-Computed data lives in a local `sql.js` SQLite file under the extension's VS Code `globalStorage` (`ai-cost.db`), written atomically; a small `ai-cost.db.lock` file makes sure only one VS Code window writes it. Source logs are never modified. See [Architecture](docs/ARCHITECTURE.md).
-
-## Cost per client
-
-Open the **Clients** tab, type a client name next to a project, and press Enter. Folders inside that project follow it. **Save to print** gives you a statement for one client that you can print or save as a PDF; **Save CSV** gives you the same figures for a spreadsheet. Pick **Last month** first to get a monthly statement.
-
-Statements show project names, tools, and amounts. They never include prompts, session titles, or folder paths. Claude Code, Codex, and OpenCode amounts are estimates at public API prices, and the statement says so.
-
-LedgerLM reads the logs on one computer, so it covers one developer's work. It does not combine a team's usage yet.
-
-## Savings
-
-The **Savings** tab shows where tokens are being wasted and what to change. Each figure compares what a call cost with what it would have cost without the waste. Treat the total as an upper limit. See [Cost methodology](docs/COST-METHODOLOGY.md#savings).
+Results are kept in a small SQLite file in the extension's own VS Code storage.
 
 ## Privacy
 
@@ -96,6 +73,7 @@ LedgerLM is **local-first and offline by design**:
 npm install
 npm test                 # vitest unit tests
 node scripts/smoke.js    # end-to-end sync against your real logs, prints totals
+node scripts/ui-preview/server.js   # the dashboard in a browser, with sample data
 npm run dev:vscode       # package .vsix and install into VS Code
 # or press F5 in VS Code for an Extension Development Host
 ```
@@ -112,10 +90,12 @@ Open the dashboard from the activity-bar icon, the status bar item, or `LedgerLM
 | `ledgerLM.claudeCodeHome` | `""` | Override `~/.claude` (or set `$CLAUDE_CONFIG_DIR`). |
 | `ledgerLM.codexHome` | `""` | Override `~/.codex` (or set `$CODEX_HOME`). |
 | `ledgerLM.opencodeHome` | `""` | Override `~/.local/share/opencode`. |
-| `ledgerLM.cacheWriteTtl` | `5m` | Cache-write pricing tier for Claude Code estimates (5-minute or 1-hour rate). Changing it recalculates stored estimates. |
+| `ledgerLM.cacheWriteTtl` | `5m` | Cache-write price for Claude Code when a log does not say how long the cache was kept. Newer logs do. |
 | `ledgerLM.showEstimatedCost` | `true` | Include Claude Code / Codex / OpenCode estimates. Off → billed Copilot credits only, everywhere (including budgets). |
 | `ledgerLM.budget.dailyUSD` / `weeklyUSD` | `0` | Spend thresholds (0 = off); same cost basis as `showEstimatedCost`. |
 | `ledgerLM.clients` | `{}` | Project folders and the client each belongs to. Set from the Clients tab. |
+| `ledgerLM.plans` | `{}` | What you pay each month per tool, in USD. Used to charge clients a share of your plans. |
+| `ledgerLM.statement.basis` | `api` | How statements are charged: `api` prices, or a share of your `plan`s. |
 | `ledgerLM.statement.markupPercent` | `0` | Percentage added to a client statement as a separate handling line. |
 | `ledgerLM.debugLogging` | `false` | Verbose output channel. |
 

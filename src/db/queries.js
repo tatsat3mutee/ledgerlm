@@ -161,20 +161,63 @@ function countSessions(db, opts = {}) {
   return db.scalar(`SELECT COUNT(*) ${sql}`, bindOf(params)) || 0;
 }
 
-/** Daily cost + token series per source (window-aware). */
-function getDailySeries(db, opts = {}) {
+/**
+ * Cost + token series per source, by local day or hour (window-aware). SQL groups by quarter
+ * hour, which every time zone lines up with, and the local date is worked out once per group.
+ */
+function getSeries(db, opts = {}) {
   const { conds, params } = windowConds('c', opts);
   conds.push('c.ts IS NOT NULL');
-  return db.query(`
-    SELECT c.source,
-      strftime('%Y-%m-%d', c.ts, 'unixepoch', 'localtime') AS day,
-      COALESCE(SUM(c.cost_usd),0) AS cost_usd,
-      COALESCE(SUM(CASE WHEN c.cost_status = 'estimate' THEN c.cost_usd ELSE 0 END),0) AS estimate_usd,
-      COALESCE(SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens),0) AS tokens
+  const pad = (n) => String(n).padStart(2, '0');
+  const labels = new Map();
+  const label = (quarter) => {
+    if (!labels.has(quarter)) {
+      const d = new Date(quarter * 900000);
+      const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+      labels.set(quarter, opts.bucket === 'hour' ? `${day}T${pad(d.getHours())}` : day);
+    }
+    return labels.get(quarter);
+  };
+  const out = new Map();
+  db.each(`
+    SELECT c.source, c.ts / 900,
+      SUM(c.cost_usd), SUM(CASE WHEN c.cost_status = 'estimate' THEN c.cost_usd ELSE 0 END),
+      SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens)
     FROM llm_calls c ${whereOf(conds)}
-    GROUP BY c.source, day
-    ORDER BY day ASC
-  `, bindOf(params));
+    GROUP BY 1, 2
+  `, bindOf(params), ([source, quarter, cost, estimate, tokens]) => {
+    const day = label(quarter);
+    const key = source + day;
+    const row = out.get(key) || { source, day, cost_usd: 0, estimate_usd: 0, tokens: 0 };
+    row.cost_usd += cost; row.estimate_usd += estimate; row.tokens += tokens;
+    out.set(key, row);
+  });
+  return [...out.values()].sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+}
+
+const USAGE_COLUMNS = ['calls', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens', 'cost_usd', 'estimate_usd', 'billed_calls', 'estimate_calls', 'unpriced_calls'];
+
+/**
+ * One pass over the window: usage per session and model, with the session's folder. The
+ * Overview adds these up by tool, project, and model, so the three always agree.
+ */
+function getUsage(db, opts = {}) {
+  const { conds, params } = windowConds('c', opts);
+  const folders = new Map();
+  db.each('SELECT session_id, workspace FROM sessions', undefined, ([id, ws]) => folders.set(id, ws));
+  const rows = [];
+  db.each(`
+    SELECT c.session_id, c.source, c.model, COUNT(*), SUM(c.input_tokens), SUM(c.cache_read_tokens), SUM(c.cache_write_tokens), SUM(c.output_tokens),
+      SUM(c.cost_usd), SUM(CASE WHEN c.cost_status = 'estimate' THEN c.cost_usd ELSE 0 END),
+      SUM(c.cost_status = 'billed'), SUM(c.cost_status = 'estimate'), SUM(c.cost_status = 'unpriced')
+    FROM llm_calls c ${whereOf(conds)}
+    GROUP BY c.session_id, c.source, c.model
+  `, bindOf(params), ([sessionId, source, model, ...values]) => {
+    const row = { sessionId, source, model, workspace: folders.get(sessionId) || null };
+    USAGE_COLUMNS.forEach((k, i) => { row[k] = values[i] || 0; });
+    rows.push(row);
+  });
+  return rows;
 }
 
 /** Per-model breakdown with full token split (window-aware). */
@@ -258,7 +301,7 @@ function getToolUsage(db, opts = {}) {
 }
 
 module.exports = {
-  getTotals, getSessions, countSessions, getDailySeries, getModelBreakdown,
+  getTotals, getSessions, countSessions, getSeries, getUsage, USAGE_COLUMNS, getModelBreakdown,
   getSessionModels, getLatestSession, getCacheStats, getExportRows, getToolUsage,
   getWorkspaceBreakdown, windowConds, normalizeFilter, SOURCES,
 };

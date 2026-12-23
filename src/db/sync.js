@@ -11,13 +11,15 @@ const fs = require('fs');
 const copilot = require('../sources/copilot');
 const claudeCode = require('../sources/claudeCode');
 const codex = require('../sources/codex');
+const copilotCli = require('../sources/copilot/cli');
 const opencode = require('../sources/opencode');
+const { closeSharedFiles } = require('../utils/sqliteFile');
 const { computeCallCost } = require('../compute/cost');
 const { getClaudePricing, getOpenAIPricing, pricingSignature } = require('../compute/pricing');
 const { costConfidence, CONFIDENCE_SQL } = require('../compute/confidence');
 const log = require('../utils/logger');
 
-const PARSER_VERSION = 11; // bump to force a full re-sync when parsing logic changes
+const PARSER_VERSION = 12; // bump to force a full re-sync when parsing logic changes
 const ALL_SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
 const COST_SIGNATURE_KEY = 'cost_signature';
 const MAX_REPORTED_FAILURES = 20;
@@ -45,6 +47,7 @@ function analyzeCacheBreaks(calls) {
   const streams = new Map(); // stream -> { prev, prevHadCache }
 
   for (const c of calls) {
+    if (c.rollup) continue; // many requests in one total: there is no single prompt to compare
     const key = c.stream || 'main';
     let s = streams.get(key);
     if (!s) { s = { prev: null, prevHadCache: false }; streams.set(key, s); }
@@ -81,8 +84,9 @@ function analyzeCacheBreaks(calls) {
  *  - Copilot: premium-request AI credits (copilotUsageNanoAiu). USD = aiu/1e11,
  *    credits = aiu/1e9. A recorded value (including 0) is billed; calls from logs that
  *    predate the field are unpriced (we never guess).
- *  - OpenCode: the per-message cost OpenCode recorded (provider list price) -> estimate;
- *    a recorded $0 is indistinguishable from "unknown", so it is unpriced.
+ *  - OpenCode: the per-message cost OpenCode recorded (provider list price) -> estimate.
+ *    It records $0 when a subscription pays, so those are estimated from the bundled tables,
+ *    as for Claude Code and Codex; an unlisted model stays unpriced.
  *  - Claude Code / Codex: API-equivalent estimate from the bundled tables; models that
  *    are not explicitly listed are unpriced.
  * A call that used no tokens at all (e.g. an aborted or failed request) certainly cost
@@ -96,12 +100,16 @@ function priceCall(source, call, config = {}) {
     call.cost = metered ? call.aiu / 1e11 : 0;
     call.costStatus = metered || noTokens ? 'billed' : 'unpriced';
   } else if (source === 'opencode') {
-    call.cost = call.cost > 0 ? call.cost : 0;
+    const pricing = call.cost > 0 ? null : getClaudePricing(call.model) || getOpenAIPricing(call.model);
+    if (!(call.cost > 0)) call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
     call.costStatus = call.cost > 0 || noTokens ? 'estimate' : 'unpriced';
   } else {
     const pricing = source === 'codex' ? getOpenAIPricing(call.model) : getClaudePricing(call.model);
     call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
-    call.costStatus = pricing || noTokens ? 'estimate' : 'unpriced';
+    // Fast mode costs more; without a listed fast price the cost is unknown, not standard.
+    const priced = pricing && (!call.fast || pricing.fastMultiplier);
+    if (!priced) call.cost = 0;
+    call.costStatus = priced || noTokens ? 'estimate' : 'unpriced';
   }
   return call;
 }
@@ -121,13 +129,13 @@ function recalculateCosts(db, config = {}) {
   if (db.getMeta(COST_SIGNATURE_KEY) === sig) return 0;
 
   const rows = db.query(`SELECT call_id, source, model, input_tokens, cache_read_tokens,
-      cache_write_tokens, output_tokens FROM llm_calls WHERE source IN ('claudeCode', 'codex')`);
+      cache_write_tokens, cache_write_1h_tokens, is_fast, output_tokens FROM llm_calls WHERE source IN ('claudeCode', 'codex')`);
   db.transaction(() => {
     db.runMany('UPDATE llm_calls SET cost_usd = $cost, cost_status = $status, is_estimate = $est WHERE call_id = $id',
       rows.map((r) => {
         const call = priceCall(r.source, {
           model: r.model, inputFresh: r.input_tokens, cacheRead: r.cache_read_tokens,
-          cacheWrite: r.cache_write_tokens, output: r.output_tokens,
+          cacheWrite: r.cache_write_tokens, cacheWrite1h: r.cache_write_1h_tokens, fast: !!r.is_fast, output: r.output_tokens,
         }, config);
         return { $cost: call.cost, $status: call.costStatus, $est: call.costStatus === 'estimate' ? 1 : 0, $id: r.call_id };
       }));
@@ -205,6 +213,7 @@ async function fullSync(db, config) {
     }
     if (dirty) db.persist();
   } finally {
+    closeSharedFiles();
     _syncing = false;
   }
   log.log('fullSync done', { synced: result.synced, skipped: result.skipped, errors: result.errors, recalculated: result.recalculated });
@@ -224,26 +233,38 @@ function fileSignature(paths) {
   return { mtime, size };
 }
 
+/** Drop messages already counted in another session: resuming or forking copies the history. */
+function withoutCopies(db, sessionId, calls) {
+  const ids = calls.map((c) => c.messageId).filter(Boolean);
+  if (!ids.length) return calls;
+  const counted = new Set(db.query(`SELECT message_id FROM llm_calls
+    WHERE session_id <> $s AND message_id IN (SELECT value FROM json_each($ids))`, { $s: sessionId, $ids: JSON.stringify(ids) }).map((r) => r.message_id));
+  return counted.size ? calls.filter((c) => !counted.has(c.messageId)) : calls;
+}
+
 /** Sync one session; returns true if (re)synced, false if skipped/empty. */
 function syncSession(db, d, config) {
   const files = [d.sourcePath, ...(d.subFiles || [])];
-  const sig = fileSignature(files);
+  const logKey = d.logKey || d.sourcePath;
+  const sig = d.signature || fileSignature(files);
   if (sig.size === 0) return false;
 
   const existing = db.queryOne(
     'SELECT mtime, size, parser_version FROM sync_log WHERE file_path = $p',
-    { $p: d.sourcePath }
+    { $p: logKey }
   );
   if (existing && existing.mtime >= sig.mtime && existing.size === sig.size && existing.parser_version === PARSER_VERSION) {
     return false;
   }
 
   let parsed;
-  if (d.source === 'copilot') parsed = copilot.parse(d.sourcePath);
-  else if (d.source === 'codex') parsed = codex.parse(d.sourcePath);
+  if (d._cli) parsed = copilotCli.parse(d.sourcePath, d._cli);
+  else if (d.source === 'copilot') parsed = copilot.parse(d.sourcePath, d.subFiles);
+  else if (d.source === 'codex') parsed = codex.parse(d.sourcePath, d.parentFile);
   else if (d.source === 'opencode') parsed = opencode.parse(d.sourcePath, d.subFiles, d._info);
   else parsed = claudeCode.parse(d.sourcePath, d.subFiles);
 
+  if (d.source === 'claudeCode') parsed.calls = withoutCopies(db, d.sessionId, parsed.calls);
   if (!parsed.calls.length) return false;
 
   const agg = {
@@ -270,11 +291,17 @@ function syncSession(db, d, config) {
   // Copilot and OpenCode resolve it during discovery.
   const workspace = d.source === 'claudeCode' ? (parsed.workspace || d.projectDirName)
     : d.source === 'codex' ? (parsed.workspace || d.workspace)
-    : d.workspace;
+    : d.workspace || parsed.workspace;
   const breaks = analyzeCacheBreaks(parsed.calls);
   const confidence = costConfidence(agg);
 
   db.transaction(() => {
+    if (d.source === 'codex') {
+      // Earlier versions shortened Codex session ids: remove what they stored for this file.
+      for (const old of db.query("SELECT session_id FROM sessions WHERE source = 'codex' AND source_path = $p AND session_id <> $s", { $p: d.sourcePath, $s: d.sessionId })) {
+        for (const table of ['llm_calls', 'tool_events', 'sessions']) db.run(`DELETE FROM ${table} WHERE session_id = $o`, { $o: old.session_id });
+      }
+    }
     db.run('DELETE FROM llm_calls WHERE session_id = $s', { $s: d.sessionId });
     db.run('DELETE FROM tool_events WHERE session_id = $s', { $s: d.sessionId });
     db.run('DELETE FROM sessions WHERE session_id = $s', { $s: d.sessionId });
@@ -318,8 +345,8 @@ function syncSession(db, d, config) {
     db.runMany(`INSERT INTO llm_calls (
         session_id, source, ts, model, input_tokens, cache_read_tokens, cache_write_tokens,
         output_tokens, cost_usd, ai_credits, is_estimate, cost_status, is_subagent,
-        cache_break, cache_break_cause
-      ) VALUES ($s, $src, $ts, $m, $in, $cr, $cw, $out, $cost, $credits, $est, $status, $sub, $brk, $cause)`,
+        cache_break, cache_break_cause, cache_write_1h_tokens, is_fast, is_rollup, message_id
+      ) VALUES ($s, $src, $ts, $m, $in, $cr, $cw, $out, $cost, $credits, $est, $status, $sub, $brk, $cause, $cw1h, $fast, $rollup, $mid)`,
       parsed.calls.map((call) => ({
         $s: d.sessionId,
         $src: d.source,
@@ -336,6 +363,10 @@ function syncSession(db, d, config) {
         $sub: call.isSubagent ? 1 : 0,
         $brk: call.cacheBreak ? 1 : 0,
         $cause: call.cacheBreakCause || null,
+        $cw1h: call.cacheWrite1h ?? null,
+        $fast: call.fast ? 1 : 0,
+        $rollup: call.rollup ? 1 : 0,
+        $mid: call.messageId || null,
       })));
 
     db.runMany(`INSERT INTO tool_events (session_id, source, kind, name, ts, is_error, dur_ms)
@@ -352,7 +383,7 @@ function syncSession(db, d, config) {
 
     db.run(`INSERT OR REPLACE INTO sync_log (file_path, session_id, source, mtime, size, parser_version, synced_at)
       VALUES ($p, $s, $src, $mt, $sz, $pv, $now)`, {
-      $p: d.sourcePath, $s: d.sessionId, $src: d.source,
+      $p: logKey, $s: d.sessionId, $src: d.source,
       $mt: sig.mtime, $sz: sig.size, $pv: PARSER_VERSION,
       $now: Math.floor(Date.now() / 1000),
     });

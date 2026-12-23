@@ -7,7 +7,9 @@
  */
 
 const fs = require('fs');
+const path = require('path');
 const { getWorkspaceStoragePaths } = require('../sources/copilot/paths');
+const { copilotHome } = require('../sources/copilot/cli');
 const { getClaudeProjectsDir } = require('../sources/claudeCode/paths');
 const { getCodexSessionsDir } = require('../sources/codex/paths');
 const { getOpencodeDataDir } = require('../sources/opencode/paths');
@@ -29,7 +31,12 @@ class Watcher {
     const roots = [];
     const jsonl = /\.jsonl$/;
     if (sources.includes('copilot')) {
-      for (const r of getWorkspaceStoragePaths()) roots.push({ root: r, match: jsonl });
+      for (const r of getWorkspaceStoragePaths()) {
+        roots.push({ root: r, match: jsonl });
+        const loose = path.join(path.dirname(r), 'globalStorage', 'github.copilot-chat');
+        if (fs.existsSync(loose)) roots.push({ root: loose, match: jsonl });
+      }
+      if (fs.existsSync(copilotHome())) roots.push({ root: copilotHome(), match: /(events\.jsonl|session-store\.db(-wal)?)$/ });
     }
     if (sources.includes('claudeCode')) {
       const cc = getClaudeProjectsDir(config.claudeCodeHome);
@@ -42,7 +49,7 @@ class Watcher {
     if (sources.includes('opencode')) {
       const oc = getOpencodeDataDir(config.opencodeHome);
       // Only session storage files — the data dir also holds logs, auth, caches.
-      if (oc) roots.push({ root: oc, match: /(^|[\\/])session[\\/].*\.json$/ });
+      if (oc) roots.push({ root: oc, match: /((^|[\\/])session[\\/].*\.json|opencode[^\\/]*\.db(-wal)?)$/ });
     }
 
     for (const { root, match } of roots) {

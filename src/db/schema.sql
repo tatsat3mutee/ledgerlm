@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   is_subagent INTEGER DEFAULT 0,
   cache_break INTEGER DEFAULT 0,   -- 1 when this call lost a warm prompt cache
   cache_break_cause TEXT,          -- model_switch | system_prompt_change | tools_changed | eviction
+  cache_write_1h_tokens INTEGER,   -- part of cache_write_tokens kept for 1 hour; NULL when the log does not say
+  is_fast INTEGER DEFAULT 0,       -- 1 when the call ran in fast mode (higher price)
+  is_rollup INTEGER DEFAULT 0,     -- 1 when one row stands for many requests (Copilot CLI session totals)
+  message_id TEXT,                 -- the provider's id, used to count copied messages once
   FOREIGN KEY (session_id) REFERENCES sessions(session_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_calls_session ON llm_calls(session_id);
