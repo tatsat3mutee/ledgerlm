@@ -37,6 +37,34 @@ describe('codex.parse', () => {
     expect(parsed.lastTs).toBe(Math.floor(Date.parse('2026-01-10T09:03:00.000Z') / 1000));
     expect(parsed.models.sort()).toEqual(['gpt-5-mini', 'gpt-5.1-codex']);
   });
+
+  it('deduplicates repeated token_count events with identical total_token_usage', async () => {
+    const fs = await import('fs');
+    const os = await import('os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledgerlm-cx-'));
+    const file = path.join(tmp, 'rollout-dup.jsonl');
+    const ev = (ts, total, last) => JSON.stringify({
+      timestamp: ts,
+      type: 'event_msg',
+      payload: { type: 'token_count', info: { total_token_usage: total, last_token_usage: last } },
+    });
+    const t1 = { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100, reasoning_output_tokens: 10, total_tokens: 1100 };
+    const t2 = { input_tokens: 1500, cached_input_tokens: 400, output_tokens: 150, reasoning_output_tokens: 10, total_tokens: 1650 };
+    fs.writeFileSync(file, [
+      JSON.stringify({ timestamp: '2026-01-10T09:00:00.000Z', type: 'turn_context', payload: { model: 'gpt-5.1-codex' } }),
+      ev('2026-01-10T09:00:05.000Z', t1, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100 }),
+      ev('2026-01-10T09:00:06.000Z', t1, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 100 }),
+      ev('2026-01-10T09:00:10.000Z', t2, { input_tokens: 500, cached_input_tokens: 200, output_tokens: 50 }),
+    ].join('\n'));
+    try {
+      const r = codex.parse(file);
+      expect(r.calls).toHaveLength(2);
+      expect(r.calls[0].inputFresh).toBe(800);
+      expect(r.calls[1].inputFresh).toBe(300);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('getOpenAIPricing', () => {

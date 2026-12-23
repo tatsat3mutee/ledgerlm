@@ -2,6 +2,20 @@
 
 All notable changes. Versions are `0.x` while in active development.
 
+## Unreleased
+
+### Added
+- **Redesigned dashboard UI.** Balanced 4-column KPI hero strip with radial cache-hit SVG gauge, interactive click-to-filter source strip, smart optimization insights pills, SVG source-mix donut chart, dual-axis interactive daily usage canvas chart with hover tooltips, inline share/volume bars on Models & Tools tables, error-rate pills, tab count badges, privacy mode badge, copyable session IDs, keyboard shortcuts (`1`–`4` tabs, `/` search, `r` sync), and improved light/dark theme contrast.
+- **Enterprise privacy mode (`ledgerLM.privacyMode`).** Set to `"redacted"` to strip raw prompt titles and hash workspace paths to opaque `ws-<hash>` tags across both SQLite and CSV/JSON exports.
+- **Offline pricing overrides (`ledgerLM.pricingOverridePath`).** Load custom model rates or negotiated enterprise pricing from a local JSON file (zero network calls) with automatic cost recalculation when modified; see `docs/pricing-override.example.json`.
+- **CI & governance docs.** Added `.github/workflows/ci.yml` (Node 20/22 lint, tests, VSIX packaging), `SECURITY.md`, and `CONTRIBUTING.md`.
+
+### Fixed
+- **Claude Code streaming dedupe.** Merge repeated assistant chunks sharing `message.id` using per-field `Math.max` so final `output_tokens` are preserved without double-counting calls or losing cache counts.
+- **Codex CLI dedupe.** Skip repeated `token_count` events carrying identical `total_token_usage` snapshots.
+- **Removed-source cleanup.** Prune orphaned sessions belonging to removed legacy adapters (e.g., `geminiCli`).
+- **Export & packaging polish.** Command Palette export now respects the active dashboard filter; `esc()` also escapes single quotes; `build:vsix` auto-creates `dist/`; `.github/**` is excluded from `.vsix` packages.
+
 ## 0.10.1
 
 ### Fixed

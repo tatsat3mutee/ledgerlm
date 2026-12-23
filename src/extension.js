@@ -34,7 +34,7 @@ const VIEWS = {
   panel: 'ledgerLMPanel',
 };
 /** Settings whose change requires a (re)sync or cost recalculation. */
-const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl'];
+const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl', 'privacyMode', 'pricingOverridePath'];
 /** Settings that only change how existing data is displayed. */
 const DISPLAY_KEYS = ['showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
 const READER_POLL_MS = 2000;
@@ -49,6 +49,7 @@ let outputChannel = null;
 let syncing = false;
 let syncQueued = null; // { manual } when a sync was requested while one was running
 let readerTimer = null;
+let lastFilter = {};
 
 function hasUserConfigValue(config, key) {
   const i = config.inspect(key);
@@ -76,6 +77,8 @@ function readConfig() {
     opencodeHome: getConfigValue('opencodeHome', '') || undefined,
     cacheWriteTtl: getConfigValue('cacheWriteTtl', '5m'),
     showEstimatedCost: getConfigValue('showEstimatedCost', true),
+    privacyMode: getConfigValue('privacyMode', 'off'),
+    pricingOverridePath: getConfigValue('pricingOverridePath', '') || undefined,
     'budget.dailyUSD': getConfigValue('budget.dailyUSD', 0),
     'budget.weeklyUSD': getConfigValue('budget.weeklyUSD', 0),
     debugLogging: getConfigValue('debugLogging', false),
@@ -140,10 +143,12 @@ async function activate(context) {
   };
   const exportCommand = async () => {
     await ready;
-    const pick = await vscode.window.showQuickPick(['CSV', 'JSON'], { placeHolder: 'Export format (all sources, all time)' });
+    const hasFilter = lastFilter && (lastFilter.source || lastFilter.fromTs !== undefined || lastFilter.toTs !== undefined);
+    const scopeLabel = hasFilter ? 'Export format (current dashboard filter)' : 'Export format (all sources, all time)';
+    const pick = await vscode.window.showQuickPick(['CSV', 'JSON'], { placeHolder: scopeLabel });
     if (!pick) return;
     try {
-      await exportReport({ format: pick.toLowerCase() });
+      await exportReport({ format: pick.toLowerCase(), ...(hasFilter ? lastFilter : {}) });
     } catch (err) {
       vscode.window.showErrorMessage('LedgerLM — export failed: ' + err.message);
     }
@@ -363,7 +368,8 @@ function stopWatcher() { if (watcher) watcher.stop(); }
 async function exportReport({ format = 'csv', source, fromTs, toTs } = {}) {
   const fmt = String(format).toLowerCase() === 'json' ? 'json' : 'csv';
   const filter = queries.normalizeFilter({ source, fromTs, toTs });
-  const out = buildExport(db, { format: fmt, ...filter });
+  const cfg = readConfig();
+  const out = buildExport(db, { format: fmt, ...filter, privacyMode: cfg.privacyMode });
   const uri = await vscode.window.showSaveDialog({
     defaultUri: vscode.Uri.file(path.join(require('os').homedir(), out.filename)),
     filters: fmt === 'csv' ? { CSV: ['csv'] } : { JSON: ['json'] },
@@ -391,6 +397,7 @@ function showPanel(context) {
   handle('getDashboard', (p) => {
     const cfg = readConfig();
     const f = queries.normalizeFilter(p);
+    lastFilter = f;
     const showEstimatedCost = cfg.showEstimatedCost !== false;
     return {
       totals: queries.getTotals(db, f),
@@ -399,7 +406,7 @@ function showPanel(context) {
       models: queries.getModelBreakdown(db, f),
       latest: queries.getLatestSession(db, { ...f, includeEstimates: showEstimatedCost }),
       cache: queries.getCacheStats(db, f),
-      settings: { showEstimatedCost },
+      settings: { showEstimatedCost, privacyMode: cfg.privacyMode },
       status: { readOnly: !db.writable, syncing },
       workspaceFolders: (vscode.workspace.workspaceFolders || []).map((wf) => wf.uri.fsPath),
     };

@@ -1,4 +1,4 @@
-/* LedgerLM — webview app (self-contained; no module imports). */
+/* LedgerLM — webview app (self-contained; no module imports, zero network). */
 /* global acquireVsCodeApi */
 (function () {
   'use strict';
@@ -43,6 +43,7 @@
   const fmtTok = (n) => !n ? '0' : n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : '' + n;
   const SRC = { claudeCode: 'Claude Code', copilot: 'Copilot', codex: 'Codex', opencode: 'OpenCode' };
   const SRC_ABBR = { claudeCode: 'cc', copilot: 'cp', codex: 'cx', opencode: 'oc' };
+  const SRCS = ['claudeCode', 'copilot', 'codex', 'opencode'];
   const srcAbbr = (s) => SRC_ABBR[s] || 'cc';
   function when(ts) {
     if (!ts) return '—';
@@ -52,13 +53,12 @@
     return d.toLocaleDateString();
   }
   function fmtDateTime(ts) { return ts ? new Date(ts * 1000).toLocaleString() : '—'; }
-  /** Strip a leading URL/markdown so a pasted link or **bold** prompt doesn't become a messy title. */
   function cleanTitle(t) {
     if (!t) return '(untitled)';
-    let s = t
-      .replace(/^\s*https?:\/\/\S+\s*/i, '') // leading URL
-      .replace(/^[#>\s]+/, '')                  // leading heading / quote markers
-      .replace(/\*\*|__|`/g, '')                // bold markers and code ticks
+    const s = t
+      .replace(/^\s*https?:\/\/\S+\s*/i, '')
+      .replace(/^[#>\s]+/, '')
+      .replace(/\*\*|__|`/g, '')
       .replace(/\s+/g, ' ').trim();
     return s || '(untitled)';
   }
@@ -68,7 +68,8 @@
     return denom > 0 ? Math.round((cached / denom) * 100) : 0;
   }
   function cacheClass(pct) { return pct >= 70 ? 'cache-good' : pct >= 40 ? 'cache-mid' : 'cache-bad'; }
-  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  function cacheLevel(pct) { return pct >= 70 ? 'good' : pct >= 40 ? 'mid' : 'bad'; }
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function subBadge(has) { return has ? ' <span class="badge-sub" title="includes sub-agent calls">sub</span>' : ''; }
   const CAUSE_LABELS = {
     model_switch: 'Model switch',
@@ -84,7 +85,6 @@
       .join('');
   }
   function parseCauses(json) { try { return JSON.parse(json || '{}'); } catch { return {}; } }
-  /** ⚠ only when calls are unpriced: "no price" if none are priced, otherwise a partial-coverage note. */
   function unknownBadge(row) {
     const unpriced = row.unpriced_calls || 0;
     if (!unpriced) return '';
@@ -94,31 +94,58 @@
     if (unpriced >= calls) return ` <span class="badge-warn" title="No reliable price for any call — ${why}">⚠ no price</span>`;
     return ` <span class="badge-warn" title="${unpriced.toLocaleString()} of ${calls.toLocaleString()} calls have no reliable price — ${why}. Cost shown is a lower bound.">⚠ ${pct < 1 ? '<1' : pct}% unpriced</span>`;
   }
+  function cssVar(name, fallback) {
+    const v = getComputedStyle(document.body).getPropertyValue(name).trim();
+    return v || fallback;
+  }
+  function palette() {
+    return {
+      claudeCode: cssVar('--cc', '#e07b4f'),
+      copilot: cssVar('--cp', '#58a6ff'),
+      codex: cssVar('--cx', '#3fb68b'),
+      opencode: cssVar('--oc', '#e3b341'),
+      costLine: cssVar('--good', '#4ade80'),
+      grid: cssVar('--grid-line', 'rgba(128,128,128,.16)'),
+      axis: cssVar('--vscode-descriptionForeground', '#8b949e'),
+      accent: cssVar('--accent', '#a78bfa'),
+    };
+  }
 
   // --- state ---
   const PAGE_SIZE = 100;
   const saved = vscode.getState() || {};
   let currentSource = saved.source || '';
+  let currentTab = saved.tab || 'overview';
   let sessions = [];
   let sessionTotal = 0;
   let page = 0;
   let toolUsage = [];
   let sortKey = saved.sortKey || 'when', sortDir = saved.sortDir || -1;
   let showEstimates = true;
+  let privacyMode = 'off';
   let cacheStats = { breaks: 0 };
+  let lastDaily = [];
+  let lastModels = [];
+  let lastTotals = [];
   let openFolders = [];
   let readOnly = false;
   let dashSeq = 0, sessSeq = 0;
+  let chartHoverIdx = -1;
+  let chartLayout = null;
   const expanded = new Set();
   const sessionModelCache = new Map();
 
+  const $ = (id) => document.getElementById(id);
+  const windowSel = $('windowSel'), customRange = $('customRange'), fromDate = $('fromDate'), toDate = $('toDate');
+  const sourceSel = $('sourceSel');
+  const syncBtn = $('syncBtn');
+
   function saveState() {
     vscode.setState({
-      source: currentSource, window: windowSel.value, from: fromDate.value, to: toDate.value,
-      sortKey, sortDir, search: $('search').value,
+      source: currentSource, tab: currentTab, window: windowSel.value,
+      from: fromDate.value, to: toDate.value, sortKey, sortDir, search: $('search').value,
     });
   }
-  /** Does a session's workspace fall under a folder currently open in VS Code? */
   function inCurrentWorkspace(ws) {
     if (!ws || !openFolders.length) return false;
     const n = ws.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
@@ -128,7 +155,6 @@
     });
   }
 
-  /** Same rule as src/compute/confidence.js. */
   function confidenceOf(r) {
     const billed = r.billed_calls || 0, est = r.estimate_calls || 0, unpriced = r.unpriced_calls || 0;
     if (billed + est === 0) return 'none';
@@ -136,7 +162,6 @@
     if (est > 0) return 'estimate';
     return 'billed';
   }
-  /** Sum aggregate rows (e.g. per-source totals) into one row with its own confidence. */
   function combineRows(rows) {
     const keys = ['calls', 'sessions', 'input_tokens', 'cache_read_tokens', 'cache_write_tokens', 'output_tokens',
       'cost_usd', 'estimate_usd', 'ai_credits', 'billed_calls', 'estimate_calls', 'unpriced_calls'];
@@ -145,10 +170,9 @@
     out.cost_confidence = confidenceOf(out);
     return out;
   }
-  /** USD that is shown: estimates are dropped everywhere when ledgerLM.showEstimatedCost is off. */
   function visibleCost(r) { return showEstimates ? (r.cost_usd || 0) : Math.max(0, (r.cost_usd || 0) - (r.estimate_usd || 0)); }
+  function totalTokOf(r) { return (r.input_tokens || 0) + (r.cache_read_tokens || 0) + (r.cache_write_tokens || 0) + (r.output_tokens || 0); }
 
-  /** Render a cost cell for any aggregated row, honoring how trustworthy the figure is. */
   function costCell(r) {
     const conf = r.cost_confidence || confidenceOf(r);
     if (conf === 'none') return '<span class="muted" title="no reliable cost data — tokens only">—</span>';
@@ -163,9 +187,6 @@
     }
     return fmtUSD(r.cost_usd) + floor;
   }
-
-  const $ = (id) => document.getElementById(id);
-  const windowSel = $('windowSel'), customRange = $('customRange'), fromDate = $('fromDate'), toDate = $('toDate');
 
   function windowRange() {
     const v = windowSel.value;
@@ -186,14 +207,42 @@
     });
   }
 
-  // --- wiring ---
-  const sourceSel = $('sourceSel');
-  sourceSel.addEventListener('change', () => {
-    currentSource = sourceSel.value || '';
+  function setSource(src) {
+    currentSource = src || '';
+    sourceSel.value = currentSource;
     page = 0;
+    updateSourceChip();
     saveState();
     refresh();
-  });
+  }
+  function toggleSource(src) {
+    setSource(currentSource === src ? '' : src);
+  }
+  function updateSourceChip() {
+    const chip = $('activeSourceChip');
+    if (!currentSource) { chip.classList.add('hidden'); return; }
+    chip.classList.remove('hidden');
+    chip.textContent = `${SRC[currentSource] || currentSource} ×`;
+  }
+
+  function switchTab(tabName) {
+    const btn = document.querySelector(`#tabs button[data-tab="${tabName}"]`);
+    if (!btn) return;
+    currentTab = tabName;
+    [...$('tabs').children].forEach((b) => {
+      b.classList.toggle('active', b === btn);
+      b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
+    });
+    document.querySelectorAll('.tab-page').forEach((p) => {
+      p.classList.toggle('hidden', p.id !== 'page-' + tabName);
+    });
+    saveState();
+    if (tabName === 'overview') safe('chart', () => renderChart(lastDaily));
+  }
+
+  // --- wiring ---
+  sourceSel.addEventListener('change', () => setSource(sourceSel.value));
+  $('activeSourceChip').addEventListener('click', () => setSource(''));
   windowSel.addEventListener('change', () => {
     customRange.classList.toggle('hidden', windowSel.value !== 'custom');
     page = 0;
@@ -202,7 +251,7 @@
   });
   fromDate.addEventListener('change', () => { page = 0; saveState(); refresh(); });
   toDate.addEventListener('change', () => { page = 0; saveState(); refresh(); });
-  $('syncBtn').addEventListener('click', () => {
+  syncBtn.addEventListener('click', () => {
     call('triggerSync', undefined, 0).catch((err) => setStatus('Sync failed: ' + err.message, true));
   });
   const doExport = (format) => call('export', Object.assign({ format }, params()), 0)
@@ -218,22 +267,58 @@
   $('prevPage').addEventListener('click', () => { if (page > 0) { page--; loadSessions(); } });
   $('nextPage').addEventListener('click', () => { if ((page + 1) * PAGE_SIZE < sessionTotal) { page++; loadSessions(); } });
 
-  // --- tab navigation ---
   $('tabs').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-tab]');
-    if (!btn) return;
-    [...$('tabs').children].forEach((b) => {
-      b.classList.toggle('active', b === btn);
-      b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
-    });
-    document.querySelectorAll('.tab-page').forEach((p) => {
-      p.classList.toggle('hidden', p.id !== 'page-' + btn.dataset.tab);
-    });
+    if (btn) switchTab(btn.dataset.tab);
+  });
+
+  // Keyboard shortcuts: 1-4 tabs, / search, r sync (ignored inside inputs).
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || e.metaKey || e.ctrlKey || e.altKey) return;
+    const tabMap = { '1': 'overview', '2': 'sessions', '3': 'models', '4': 'agents' };
+    if (tabMap[e.key]) { switchTab(tabMap[e.key]); return; }
+    if (e.key === '/') {
+      e.preventDefault();
+      switchTab('sessions');
+      setTimeout(() => $('search').focus(), 0);
+    } else if (e.key === 'r' || e.key === 'R') {
+      call('triggerSync', undefined, 0).catch((err) => setStatus('Sync failed: ' + err.message, true));
+    }
+  });
+
+  // Interactive source card + donut click-to-filter
+  document.addEventListener('click', (e) => {
+    const filterBtn = e.target.closest('[data-filter-source]');
+    if (filterBtn) { toggleSource(filterBtn.dataset.filterSource); return; }
+    const allTimeBtn = e.target.closest('[data-act="showAllTime"]');
+    if (allTimeBtn) {
+      windowSel.value = '0';
+      customRange.classList.add('hidden');
+      page = 0;
+      saveState();
+      refresh();
+      return;
+    }
+    const copyBtn = e.target.closest('[data-copy]');
+    if (copyBtn) {
+      const val = copyBtn.dataset.copy;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(() => {
+          const codeEl = copyBtn.querySelector('code');
+          if (!codeEl) return;
+          const prev = codeEl.textContent;
+          codeEl.textContent = 'copied ✓';
+          setTimeout(() => { codeEl.textContent = prev; }, 1200);
+        }).catch(() => {});
+      }
+    }
   });
 
   function sortBy(th) {
     const key = th.dataset.sort;
-    if (sortKey === key) sortDir = -sortDir; else { sortKey = key; sortDir = key === 'title' || key === 'workspace' || key === 'source' ? 1 : -1; }
+    if (sortKey === key) sortDir = -sortDir;
+    else { sortKey = key; sortDir = key === 'title' || key === 'workspace' || key === 'source' ? 1 : -1; }
     page = 0;
     saveState();
     loadSessions();
@@ -248,13 +333,17 @@
     if (th && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); sortBy(th); }
   });
 
-  on('syncStart', () => setStatus('Syncing…'));
+  on('syncStart', () => { syncBtn.classList.add('syncing'); setStatus('Syncing logs…'); });
   on('syncComplete', (r) => {
+    syncBtn.classList.remove('syncing');
     if (r && r.errors > 0) setStatus(`Synced with ${r.errors} error${r.errors === 1 ? '' : 's'} — see the LedgerLM output channel for details.`, true);
     else setStatus('');
     refresh();
   });
-  on('syncError', (e) => setStatus('Sync failed: ' + ((e && e.message) || 'unknown error') + ' — see the LedgerLM output channel.', true));
+  on('syncError', (e) => {
+    syncBtn.classList.remove('syncing');
+    setStatus('Sync failed: ' + ((e && e.message) || 'unknown error') + ' — see the LedgerLM output channel.', true);
+  });
   on('dataChanged', () => refresh());
 
   function setStatus(msg, isError) {
@@ -263,7 +352,6 @@
     el.classList.toggle('hidden', !msg);
     el.classList.toggle('error', !!(msg && isError));
   }
-
   function safe(label, fn) {
     try { fn(); } catch (err) { console.error('[ledgerlm] render ' + label + ' failed:', err); }
   }
@@ -272,9 +360,10 @@
     const seq = ++sessSeq;
     try {
       const res = await call('getSessions', sessionParams());
-      if (seq !== sessSeq) return; // a newer request superseded this one
+      if (seq !== sessSeq) return;
       applySessions(res);
       safe('sessions', () => renderSessions());
+      safe('tabCounts', () => updateTabCounts());
     } catch (err) {
       if (seq === sessSeq) setStatus('Could not load sessions: ' + err.message, true);
     }
@@ -291,21 +380,31 @@
     try {
       const p = params();
       const [dash, sess, tools] = await Promise.all([call('getDashboard', p), call('getSessions', sessionParams()), call('getToolUsage', p)]);
-      if (seq !== dashSeq) return; // filters changed while loading; a newer refresh will render
+      if (seq !== dashSeq) return;
       sessionModelCache.clear();
       if (sseq === sessSeq) applySessions(sess);
       toolUsage = tools || [];
       showEstimates = !dash.settings || dash.settings.showEstimatedCost !== false;
+      privacyMode = (dash.settings && dash.settings.privacyMode) || 'off';
       readOnly = !!(dash.status && dash.status.readOnly);
       cacheStats = dash.cache || { breaks: 0 };
       openFolders = dash.workspaceFolders || [];
+      lastTotals = dash.totals || [];
+      lastModels = dash.models || [];
+      lastDaily = dash.daily || [];
       $('readOnlyBadge').classList.toggle('hidden', !readOnly);
-      safe('cards', () => renderCards(dash.totals || []));
-      safe('deepdive', () => renderDeepDive(dash.totals || []));
+      $('privacyBadge').classList.toggle('hidden', privacyMode !== 'redacted');
+      updateSourceChip();
+      safe('tabCounts', () => updateTabCounts());
+      safe('cards', () => renderCards(lastTotals));
+      safe('sourceStrip', () => renderSourceStrip(lastTotals));
+      safe('insights', () => renderInsights(lastTotals, lastModels));
+      safe('deepdive', () => renderDeepDive(lastTotals));
+      safe('sourceMix', () => renderSourceMix(lastTotals));
       safe('latest', () => renderLatest(dash.latest));
       safe('budget', () => renderBudget(dash.budget));
-      safe('models', () => renderModels(dash.models || []));
-      safe('chart', () => renderChart(dash.daily || []));
+      safe('models', () => renderModels(lastModels));
+      safe('chart', () => renderChart(lastDaily));
       safe('sessions', () => renderSessions());
       safe('agents', () => renderAgents());
       expanded.forEach((id) => loadSessionModels(id));
@@ -316,65 +415,185 @@
     }
   }
 
+  function updateTabCounts() {
+    const setCount = (id, n) => {
+      const el = $(id);
+      if (!el) return;
+      el.textContent = n > 0 ? n.toLocaleString() : '';
+      el.classList.toggle('hidden', !(n > 0));
+    };
+    setCount('countSessions', sessionTotal);
+    setCount('countModels', lastModels.length);
+    setCount('countAgents', toolUsage.length);
+  }
+
   function totalsForView(totals) { return totals.filter((t) => !currentSource || t.source === currentSource); }
 
-  function renderAgents() {
-    const rows = toolUsage || [];
-    const by = (kind) => rows.filter((r) => r.kind === kind);
-    const tools = by('tool'), hooks = by('hook'), agents = by('subagent'), skills = by('skill');
-    const sumCalls = (list) => list.reduce((a, r) => a + (r.calls || 0), 0);
-    const fmtWhen = (ts) => ts ? new Date(ts * 1000).toLocaleDateString() : '—';
-    // Average over invocations that reported a duration (logs don't always include one).
-    const fmtAvg = (r) => r.timed_calls > 0 ? Math.round(r.total_dur_ms / r.timed_calls).toLocaleString() + ' ms' : '—';
-
-    $('agentCards').innerHTML = [
-      { label: 'Tool calls', big: sumCalls(tools).toLocaleString(), sub: tools.length + ' distinct tools' },
-      { label: 'Subagent runs', big: sumCalls(agents).toLocaleString(), sub: agents.length + ' distinct agents' },
-      { label: 'Skill invocations', big: sumCalls(skills).toLocaleString(), sub: skills.length + ' distinct skills' },
-      { label: 'Hook executions', big: sumCalls(hooks).toLocaleString(), sub: hooks.length + ' distinct hooks' },
-    ].map((c) => `<div class="card"><div class="label">${c.label}</div><div class="big">${c.big}</div><div class="sub">${c.sub}</div></div>`).join('');
-
-    const TOOL_ROWS = 40;
-    document.querySelector('#subagentsTable tbody').innerHTML = agents.length
-      ? agents.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.calls}</td><td class="num">${r.sessions}</td><td>${fmtWhen(r.last_ts)}</td></tr>`).join('')
-      : '<tr><td colspan="4" class="muted">No subagent activity in this window.</td></tr>';
-    document.querySelector('#toolsTable tbody').innerHTML = tools.length
-      ? tools.slice(0, TOOL_ROWS).map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.calls}</td><td class="num">${r.errors || 0}</td><td class="num">${fmtAvg(r)}</td><td class="num">${r.sessions}</td><td>${fmtWhen(r.last_ts)}</td></tr>`).join('')
-        + (tools.length > TOOL_ROWS ? `<tr><td colspan="6" class="muted">Showing the ${TOOL_ROWS} most-used of ${tools.length} tools.</td></tr>` : '')
-      : '<tr><td colspan="6" class="muted">No tool calls in this window.</td></tr>';
-    const sk = skills.concat(hooks);
-    document.querySelector('#skillsTable tbody').innerHTML = sk.length
-      ? sk.map((r) => `<tr><td><span class="src-tag ${r.kind === 'skill' ? 'oc' : 'cp'}">${r.kind}</span></td><td>${esc(r.name)}</td><td class="num">${r.calls}</td><td class="num">${fmtAvg(r)}</td><td>${fmtWhen(r.last_ts)}</td></tr>`).join('')
-      : '<tr><td colspan="5" class="muted">No skill or hook activity in this window.</td></tr>';
+  function ringGaugeSvg(pct) {
+    const r = 19;
+    const c = 2 * Math.PI * r;
+    const offset = c * (1 - Math.max(0, Math.min(100, pct)) / 100);
+    return `<svg class="ring-gauge" viewBox="0 0 48 48" aria-hidden="true">
+      <circle class="ring-track" cx="24" cy="24" r="${r}"/>
+      <circle class="ring-fill ring-${cacheLevel(pct)}" cx="24" cy="24" r="${r}"
+        stroke-dasharray="${c.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"
+        transform="rotate(-90 24 24)"/>
+    </svg>`;
   }
 
   function renderCards(totals) {
     const view = totalsForView(totals);
     const all = combineRows(view);
-    const tokens = all.input_tokens + all.cache_read_tokens + all.cache_write_tokens + all.output_tokens;
+    const tokens = totalTokOf(all);
     const hit = cacheHit(all.input_tokens, all.cache_read_tokens);
     const subParts = [];
-    if (all.ai_credits > 0) subParts.push(Math.round(all.ai_credits).toLocaleString() + ' Copilot credits');
-    if (all.estimate_calls > 0) subParts.push(showEstimates ? 'incl. API-equivalent estimates' : 'estimates hidden');
-    if (all.unpriced_calls > 0) subParts.push(`${all.unpriced_calls.toLocaleString()} call${all.unpriced_calls === 1 ? '' : 's'} unpriced`);
+    if (all.ai_credits > 0) subParts.push(Math.round(all.ai_credits).toLocaleString() + ' credits');
+    if (all.estimate_calls > 0) subParts.push(showEstimates ? 'incl. est' : 'est hidden');
+    if (all.unpriced_calls > 0) subParts.push(`${all.unpriced_calls.toLocaleString()} unpriced`);
     if (!subParts.length) subParts.push(all.billed_calls > 0 ? 'billed' : 'no cost data');
 
-    const cards = [
-      { label: 'Total tokens', big: fmtTok(tokens), sub: all.calls + ' calls · ' + all.sessions + ' sessions' },
-      { label: 'Total cost', big: costCell(all), sub: subParts.join(' · ') },
-      { label: 'Cache hit rate', big: hit + '%', sub: fmtTok(all.cache_read_tokens) + ' cached input' },
-      { label: 'Output tokens', big: fmtTok(all.output_tokens), sub: fmtTok(all.input_tokens) + ' fresh input' },
-    ];
-    let perSource = '';
-    if (!currentSource) {
-      perSource = totals.map((t) => {
-        const tk = (t.input_tokens || 0) + (t.cache_read_tokens || 0) + (t.cache_write_tokens || 0) + (t.output_tokens || 0);
-        const extra = t.source === 'copilot' && t.ai_credits > 0 ? Math.round(t.ai_credits).toLocaleString() + ' credits' : fmtTok(tk) + ' tokens';
-        return `<div class="card src-${srcAbbr(t.source)}"><div class="label">${SRC[t.source] || t.source}${t.is_estimate ? '<span class="badge">est</span>' : ''}</div>
-          <div class="big">${costCell(t)}</div><div class="sub">${extra} · ${t.sessions} sessions</div></div>`;
-      }).join('');
+    const outRatio = tokens > 0 ? ((all.output_tokens / tokens) * 100).toFixed(1) : '0';
+    $('cards').innerHTML = [
+      `<div class="card">
+        <div class="label">Total tokens</div>
+        <div class="big">${fmtTok(tokens)}</div>
+        <div class="sub">${all.calls.toLocaleString()} calls · ${all.sessions.toLocaleString()} sessions</div>
+      </div>`,
+      `<div class="card">
+        <div class="label">Total cost</div>
+        <div class="big">${costCell(all)}</div>
+        <div class="sub">${subParts.join(' · ')}</div>
+      </div>`,
+      `<div class="card">
+        <div class="card-kpi-row">
+          <div>
+            <div class="label">Cache hit rate</div>
+            <div class="big">${hit}%</div>
+            <div class="sub">${fmtTok(all.cache_read_tokens)} served cached</div>
+          </div>
+          ${ringGaugeSvg(hit)}
+        </div>
+      </div>`,
+      `<div class="card">
+        <div class="label">Output tokens</div>
+        <div class="big">${fmtTok(all.output_tokens)}</div>
+        <div class="sub">${outRatio}% of total · ${fmtTok(all.input_tokens)} fresh in</div>
+      </div>`,
+    ].join('');
+  }
+
+  function renderSourceStrip(totals) {
+    const el = $('sourceStrip');
+    if (!totals.length) { el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    const grandTok = totals.reduce((a, t) => a + totalTokOf(t), 0) || 1;
+    el.innerHTML = totals.map((t) => {
+      const tk = totalTokOf(t);
+      const pct = Math.round((tk / grandTok) * 100);
+      const hit = cacheHit(t.input_tokens, t.cache_read_tokens);
+      const abbr = srcAbbr(t.source);
+      const extra = t.source === 'copilot' && t.ai_credits > 0 ? Math.round(t.ai_credits).toLocaleString() + ' credits' : fmtTok(tk) + ' tok';
+      const active = currentSource === t.source ? ' active' : '';
+      return `<button type="button" class="src-card ${abbr}${active}" data-filter-source="${esc(t.source)}" title="Click to filter by ${esc(SRC[t.source] || t.source)}">
+        <div class="src-card-top">
+          <span class="src-name"><i class="dot ${abbr}"></i>${esc(SRC[t.source] || t.source)}${t.is_estimate ? '<span class="badge">est</span>' : ''}</span>
+          <span class="src-share-pct">${pct}%</span>
+        </div>
+        <div class="src-cost">${costCell(t)}</div>
+        <div class="src-meta">
+          <span>${extra} · ${t.sessions} sess</span>
+          <span class="${cacheClass(hit)}">${hit}% hit</span>
+        </div>
+        <div class="src-bar"><span style="width:${pct}%"></span></div>
+      </button>`;
+    }).join('');
+  }
+
+  function renderInsights(totals, models) {
+    const el = $('insightsStrip');
+    const view = totalsForView(totals);
+    const all = combineRows(view);
+    const pills = [];
+    const hit = cacheHit(all.input_tokens, all.cache_read_tokens);
+
+    if (all.cache_read_tokens > 0) {
+      const cls = hit >= 70 ? 'good' : hit >= 40 ? 'info' : 'warn';
+      pills.push(`<div class="insight-pill ${cls}"><span class="insight-dot"></span><span><strong>${fmtTok(all.cache_read_tokens)}</strong> tokens served from cache (${hit}% hit)</span></div>`);
     }
-    $('cards').innerHTML = cards.map((c) => `<div class="card"><div class="label">${c.label}</div><div class="big">${c.big}</div><div class="sub">${c.sub}</div></div>`).join('') + perSource;
+    if (cacheStats && cacheStats.breaks > 0) {
+      const causes = cacheStats.causes || {};
+      const topCause = Object.keys(CAUSE_LABELS).sort((a, b) => (causes[b] || 0) - (causes[a] || 0))[0];
+      const topLabel = causes[topCause] > 0 ? ` · top: ${CAUSE_LABELS[topCause]}` : '';
+      pills.push(`<div class="insight-pill warn"><span class="insight-dot"></span><span><strong>${cacheStats.breaks}</strong> cache break${cacheStats.breaks === 1 ? '' : 's'} re-sent <strong>${fmtTok(cacheStats.tokens || 0)}</strong>${topLabel}</span></div>`);
+    }
+    if (models && models.length) {
+      const totalVisibleCost = models.reduce((a, m) => a + visibleCost(m), 0);
+      const top = models[0];
+      if (totalVisibleCost > 0 && visibleCost(top) > 0) {
+        const share = Math.round((visibleCost(top) / totalVisibleCost) * 100);
+        pills.push(`<div class="insight-pill info"><span class="insight-dot"></span><span>Top driver: <strong>${esc(top.model)}</strong> (${share}% of cost)</span></div>`);
+      }
+    }
+    if (privacyMode === 'redacted') {
+      pills.push('<div class="insight-pill good"><span class="insight-dot"></span><span>Privacy mode active: prompts stripped &amp; workspaces hashed</span></div>');
+    }
+
+    el.classList.toggle('hidden', !pills.length);
+    el.innerHTML = pills.join('');
+  }
+
+  function renderSourceMix(totals) {
+    const el = $('sourceMix');
+    if (!totals.length) {
+      el.innerHTML = '<div class="empty-state">No usage data in this window.</div>';
+      return;
+    }
+    const p = palette();
+    const grandTok = totals.reduce((a, t) => a + totalTokOf(t), 0);
+    if (!grandTok) {
+      el.innerHTML = '<div class="empty-state">No token activity yet.</div>';
+      return;
+    }
+    const r = 56;
+    const circ = 2 * Math.PI * r;
+    let offset = 0;
+    const segs = totals
+      .slice()
+      .sort((a, b) => totalTokOf(b) - totalTokOf(a))
+      .map((t) => {
+        const tk = totalTokOf(t);
+        const frac = tk / grandTok;
+        const len = frac * circ;
+        const active = !currentSource || currentSource === t.source;
+        const seg = `<circle class="donut-seg" cx="76" cy="76" r="${r}"
+          stroke="${p[t.source] || p.accent}" opacity="${active ? 1 : 0.25}"
+          stroke-dasharray="${len.toFixed(2)} ${(circ - len).toFixed(2)}"
+          stroke-dashoffset="${(-offset).toFixed(2)}"
+          data-filter-source="${esc(t.source)}">
+          <title>${esc(SRC[t.source] || t.source)}: ${fmtTok(tk)} (${Math.round(frac * 100)}%)</title>
+        </circle>`;
+        offset += len;
+        return { seg, t, tk, pct: Math.round(frac * 100) };
+      });
+
+    el.innerHTML = `
+      <div class="donut-wrap">
+        <svg viewBox="0 0 152 152" role="img" aria-label="Token share by source">
+          <circle cx="76" cy="76" r="${r}" fill="none" stroke="rgba(128,128,128,.12)" stroke-width="18"/>
+          ${segs.map((s) => s.seg).join('')}
+        </svg>
+        <div class="donut-center">
+          <strong>${fmtTok(grandTok)}</strong>
+          <span>total tokens</span>
+        </div>
+      </div>
+      <div class="mix-legend">
+        ${segs.map(({ t, tk, pct }) => `
+          <button type="button" class="mix-item${currentSource === t.source ? ' active' : ''}" data-filter-source="${esc(t.source)}">
+            <span class="mix-item-left"><i class="dot ${srcAbbr(t.source)}"></i>${esc(SRC[t.source] || t.source)}</span>
+            <span class="mix-item-right"><strong>${pct}%</strong><span class="muted">${fmtTok(tk)}</span></span>
+          </button>`).join('')}
+      </div>`;
   }
 
   function renderDeepDive(totals) {
@@ -389,22 +608,22 @@
       ['Output', out, '#a78bfa'],
     ];
     $('tokBar').innerHTML = total > 0
-      ? segs.map(([, v, c]) => v > 0 ? `<span style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${fmtTok(v)}"></span>` : '').join('')
-      : '<span class="muted" style="padding:4px 8px">No token data in this window.</span>';
+      ? segs.map(([n, v, c]) => v > 0 ? `<span style="width:${(v / total * 100).toFixed(2)}%;background:${c}" title="${n}: ${fmtTok(v)} (${(v / total * 100).toFixed(1)}%)"></span>` : '').join('')
+      : '<span class="muted" style="padding:0 10px;line-height:14px;font-size:10px">No token data</span>';
     $('tokLegend').innerHTML = segs.filter(([, v]) => v > 0 || total === 0).map(([n, v, c]) =>
       `<div class="tok-item" style="border-left-color:${c}">
         <span class="tok-name"><i class="dot" style="background:${c}"></i>${n}</span>
         <span class="tok-val">${fmtTok(v)}</span>
-        <span class="tok-pct">${total ? (v / total * 100).toFixed(0) : 0}% of tokens</span>
+        <span class="tok-pct">${total ? (v / total * 100).toFixed(1) : 0}% of tokens</span>
       </div>`).join('');
 
     const efficiency = (fresh + cached) > 0 ? Math.round(cached / (fresh + cached) * 100) : 0;
-    const lvl = efficiency >= 70 ? 'good' : efficiency >= 40 ? 'mid' : 'bad';
+    const lvl = cacheLevel(efficiency);
     $('hitRow').innerHTML = (fresh + cached) > 0
       ? `<span class="label">Cache hit rate</span><div class="hbar"><span class="hbar-${lvl}" style="width:${efficiency}%"></span></div><strong class="${cacheClass(efficiency)}">${efficiency}%</strong>`
       : '';
     const stats = [
-      ['Served from cache', fmtTok(cached)],
+      ['Served cached', fmtTok(cached)],
       ...(cw > 0 ? [['Cache writes', fmtTok(cw)]] : []),
       ['Cache breaks', (cacheStats && cacheStats.breaks) || 0],
       ['Break impact', fmtTok((cacheStats && cacheStats.tokens) || 0)],
@@ -413,8 +632,8 @@
 
     const totalBreaks = (cacheStats && cacheStats.breaks) || 0;
     $('causeRow').innerHTML = totalBreaks > 0
-      ? `<span class="muted">Cache-break token impact:</span> ${impactChips(cacheStats.causes, cacheStats.tokenCauses)}`
-      : '<span class="muted">No cache breaks in this window — prompt caches stayed warm. 👍</span>';
+      ? `<span class="muted">Break causes:</span> ${impactChips(cacheStats.causes, cacheStats.tokenCauses)}`
+      : '<span class="muted">No cache breaks in this window — prompt caches stayed warm.</span>';
   }
 
   function renderLatest(latest) {
@@ -422,7 +641,7 @@
     if (!latest || !latest.session) { panel.classList.add('hidden'); return; }
     panel.classList.remove('hidden');
     const s = latest.session;
-    const tok = (s.input_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0) + (s.output_tokens || 0);
+    const tok = totalTokOf(s);
     const hit = cacheHit(s.input_tokens, s.cache_read_tokens);
     const stats = [
       ['Cost', costCell(s)],
@@ -438,6 +657,7 @@
       <td class="num">${fmtTok(m.fresh)}</td><td class="num">${fmtTok(m.cached)}</td>
       <td class="num">${fmtTok(m.output)}</td><td class="num">${costCell(m)}</td></tr>`).join('');
     const whenStr = when(s.last_ts || s.end_time || s.start_time);
+    const sid = shortId(s.session_id);
     $('latestBody').innerHTML = `
       <div class="latest-head">
         <span class="src-tag ${srcAbbr(s.source)}">${SRC[s.source] || s.source}</span>
@@ -446,7 +666,7 @@
       </div>
       <div class="latest-meta muted">
         ${wsChip(s.workspace)}
-        <span>session <code>${esc(shortId(s.session_id))}</code></span>
+        <button type="button" class="copy-id" data-copy="${esc(sid)}" title="Click to copy session ID">session <code>${esc(sid)}</code></button>
         <span>started ${fmtDateTime(s.start_time)}</span>
         <span>last active ${fmtDateTime(s.end_time)}</span>
         ${lifetimeNote(s)}
@@ -455,7 +675,6 @@
       <table class="mini"><thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Fresh</th><th class="num">Cached</th><th class="num">Output</th><th class="num">Cost</th></tr></thead><tbody>${models}</tbody></table>`;
   }
 
-  /** When the window covers only part of a session, say so and show the whole-session size. */
   function lifetimeNote(s) {
     if (!s.lifetime_calls || s.lifetime_calls === s.calls) return '';
     return `<span title="Numbers shown cover only the calls inside the selected time window.">in window: ${s.calls} of ${s.lifetime_calls} calls · whole session ${fmtTok(s.lifetime_tokens)} tokens</span>`;
@@ -472,40 +691,92 @@
     const el = $(id);
     if (!b || !b.limit || b.limit <= 0) { el.classList.add('hidden'); return false; }
     el.classList.remove('hidden');
-    const pct = Math.min(100, Math.round((b.usd / b.limit) * 100)), over = b.usd >= b.limit;
+    const rawPct = Math.round((b.usd / b.limit) * 100);
+    const barPct = Math.min(100, rawPct);
+    const over = b.usd >= b.limit;
     const basis = b.hasEstimates ? ' <span class="est" title="includes API-equivalent estimates">est</span>'
       : b.excludedEstimates ? ' <span class="muted" title="estimates hidden — billed spend only">billed only</span>' : '';
-    el.innerHTML = `<div><strong>${label}</strong> — ${b.hasEstimates ? '≈' : ''}${fmtUSD(b.usd)} of ${fmtUSD(b.limit)}${basis} ${over ? '⚠️' : ''}</div>
-      <div class="bar ${over ? 'over' : ''}" role="progressbar" aria-label="${label} budget" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><span style="width:${pct}%"></span></div>`;
+    const statusNote = over
+      ? `<span class="budget-pct over">${rawPct}% · +${fmtUSD(b.usd - b.limit)} over</span>`
+      : `<span class="budget-pct muted">${rawPct}% · ${fmtUSD(b.limit - b.usd)} left</span>`;
+    el.innerHTML = `<div class="budget-head">
+        <div><strong>${label}</strong> — ${b.hasEstimates ? '≈' : ''}${fmtUSD(b.usd)} of ${fmtUSD(b.limit)}${basis}</div>
+        ${statusNote}
+      </div>
+      <div class="bar ${over ? 'over' : ''}" role="progressbar" aria-label="${label} budget" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${barPct}"><span style="width:${barPct}%"></span></div>`;
     return true;
   }
 
   function renderModels(models) {
     const tbody = document.querySelector('#modelsTable tbody');
+    if (!models.length) {
+      tbody.innerHTML = '<tr><td colspan="10"><div class="empty-state">No model data in this window. <button type="button" class="lnk" data-act="showAllTime">Show all time</button></div></td></tr>';
+      return;
+    }
+    const maxTok = Math.max(1, ...models.map((m) => (m.fresh || 0) + (m.cached || 0) + (m.cache_write || 0) + (m.output || 0)));
+    const totalTok = models.reduce((a, m) => a + (m.fresh || 0) + (m.cached || 0) + (m.cache_write || 0) + (m.output || 0), 0) || 1;
     tbody.innerHTML = models.map((m) => {
       const hit = cacheHit(m.fresh, m.cached);
+      const tok = (m.fresh || 0) + (m.cached || 0) + (m.cache_write || 0) + (m.output || 0);
+      const barW = Math.max(2, Math.round((tok / maxTok) * 100));
+      const sharePct = Math.round((tok / totalTok) * 100);
+      const abbr = srcAbbr(m.source);
       const credits = m.source === 'copilot' && m.ai_credits ? ` <span class="est">${Math.round(m.ai_credits)}c</span>` : '';
       return `<tr>
-        <td><span class="src-tag ${srcAbbr(m.source)}">${SRC[m.source] || m.source}</span></td>
+        <td><span class="src-tag ${abbr}">${SRC[m.source] || m.source}</span></td>
         <td>${esc(m.model)}${subBadge(m.has_subagent)}${unknownBadge(m)}</td>
-        <td class="num">${m.calls}</td>
+        <td class="num">${m.calls.toLocaleString()}</td>
         <td class="num">${fmtTok(m.fresh)}</td>
         <td class="num">${fmtTok(m.cached)}</td>
         <td class="num">${fmtTok(m.cache_write)}</td>
         <td class="num">${fmtTok(m.output)}</td>
+        <td><span class="share-cell"><span class="share-track"><span class="share-fill ${abbr}" style="width:${barW}%"></span></span><span class="share-val">${sharePct}%</span></span></td>
         <td class="num"><span class="${cacheClass(hit)}">${hit}%</span></td>
         <td class="num">${costCell(m)}${credits}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="9" class="muted">No data in this window — try “All time” or click Sync.</td></tr>';
+    }).join('');
   }
 
-  function sessionTotalTokens(s) { return (s.input_tokens || 0) + (s.cache_read_tokens || 0) + (s.cache_write_tokens || 0) + (s.output_tokens || 0); }
+  function renderAgents() {
+    const rows = toolUsage || [];
+    const by = (kind) => rows.filter((r) => r.kind === kind);
+    const tools = by('tool'), hooks = by('hook'), agents = by('subagent'), skills = by('skill');
+    const sumCalls = (list) => list.reduce((a, r) => a + (r.calls || 0), 0);
+    const fmtWhen = (ts) => ts ? new Date(ts * 1000).toLocaleDateString() : '—';
+    const fmtAvg = (r) => r.timed_calls > 0 ? Math.round(r.total_dur_ms / r.timed_calls).toLocaleString() + ' ms' : '—';
+
+    $('agentCards').innerHTML = [
+      { label: 'Tool calls', big: sumCalls(tools).toLocaleString(), sub: `${tools.length} distinct tools` },
+      { label: 'Subagent runs', big: sumCalls(agents).toLocaleString(), sub: `${agents.length} distinct agents` },
+      { label: 'Skill invocations', big: sumCalls(skills).toLocaleString(), sub: `${skills.length} distinct skills` },
+      { label: 'Hook executions', big: sumCalls(hooks).toLocaleString(), sub: `${hooks.length} distinct hooks` },
+    ].map((c) => `<div class="card"><div class="label">${c.label}</div><div class="big">${c.big}</div><div class="sub">${c.sub}</div></div>`).join('');
+
+    const TOOL_ROWS = 40;
+    const maxToolCalls = Math.max(1, ...tools.map((r) => r.calls || 0));
+    document.querySelector('#subagentsTable tbody').innerHTML = agents.length
+      ? agents.map((r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.calls.toLocaleString()}</td><td class="num">${r.sessions}</td><td>${fmtWhen(r.last_ts)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="muted">No subagent activity in this window.</td></tr>';
+    document.querySelector('#toolsTable tbody').innerHTML = tools.length
+      ? tools.slice(0, TOOL_ROWS).map((r) => {
+        const w = Math.max(2, Math.round(((r.calls || 0) / maxToolCalls) * 100));
+        const err = r.errors || 0;
+        const errCell = err > 0 ? `<span class="err-pill">${err}</span>` : '<span class="muted">0</span>';
+        return `<tr><td>${esc(r.name)}</td><td class="num">${r.calls.toLocaleString()}</td><td><span class="share-cell"><span class="share-track"><span class="share-fill" style="width:${w}%"></span></span></span></td><td class="num">${errCell}</td><td class="num">${fmtAvg(r)}</td><td class="num">${r.sessions}</td><td>${fmtWhen(r.last_ts)}</td></tr>`;
+      }).join('')
+        + (tools.length > TOOL_ROWS ? `<tr><td colspan="7" class="muted">Showing the ${TOOL_ROWS} most-used of ${tools.length} tools.</td></tr>` : '')
+      : '<tr><td colspan="7" class="muted">No tool calls in this window.</td></tr>';
+    const sk = skills.concat(hooks);
+    document.querySelector('#skillsTable tbody').innerHTML = sk.length
+      ? sk.map((r) => `<tr><td><span class="src-tag ${r.kind === 'skill' ? 'oc' : 'cp'}">${r.kind}</span></td><td>${esc(r.name)}</td><td class="num">${r.calls.toLocaleString()}</td><td class="num">${fmtAvg(r)}</td><td>${fmtWhen(r.last_ts)}</td></tr>`).join('')
+      : '<tr><td colspan="5" class="muted">No skill or hook activity in this window.</td></tr>';
+  }
 
   function renderSessions() {
     const tbody = document.querySelector('#sessionsTable tbody');
     let html = '';
     for (const s of sessions) {
-      const tok = sessionTotalTokens(s);
+      const tok = totalTokOf(s);
       const hit = cacheHit(s.input_tokens, s.cache_read_tokens);
       const open = expanded.has(s.session_id);
       const label = 'Toggle per-model detail for ' + cleanTitle(s.title);
@@ -521,8 +792,8 @@
     }
     const emptyMsg = $('search').value.trim()
       ? 'No sessions match this filter.'
-      : 'No sessions in this window — try “All time” or click Sync.';
-    tbody.innerHTML = html || `<tr><td colspan="7" class="muted">${emptyMsg}</td></tr>`;
+      : 'No sessions in this window. <button type="button" class="lnk" data-act="showAllTime">Show all time</button>';
+    tbody.innerHTML = html || `<tr><td colspan="7"><div class="empty-state">${emptyMsg}</div></td></tr>`;
     updateSortIndicators();
     renderPager();
   }
@@ -543,9 +814,10 @@
     if (!models) return '<span class="muted">Loading…</span>';
     if (!models.length) return '<span class="muted">No model data in this window.</span>';
     const s = sessions.find((x) => x.session_id === id);
+    const sid = shortId(id);
     const detailMeta = s ? `<div class="detail-meta muted">
       ${wsChip(s.workspace)}
-      <span>session <code>${esc(shortId(s.session_id))}</code></span>
+      <button type="button" class="copy-id" data-copy="${esc(sid)}" title="Click to copy session ID">session <code>${esc(sid)}</code></button>
       <span>started ${fmtDateTime(s.start_time)}</span>
       <span>last active ${fmtDateTime(s.end_time)}</span>
       <span>break impact <strong>${fmtTok(s.cache_break_tokens || 0)}</strong></span>
@@ -591,17 +863,18 @@
   sessionsBody.addEventListener('click', (e) => {
     const lnk = e.target.closest('.lnk');
     if (lnk) {
-      e.stopPropagation();
       if (lnk.dataset.act === 'openLog') {
+        e.stopPropagation();
         call('openLog', { sessionId: lnk.dataset.id }, 0).catch((err) => setStatus('Could not open log: ' + err.message, true));
       }
       return;
     }
+    if (e.target.closest('.copy-id')) { e.stopPropagation(); return; }
     const row = e.target.closest('tr.srow');
     if (row) toggleRow(row);
   });
   sessionsBody.addEventListener('keydown', (e) => {
-    if (e.target.closest('.lnk')) return;
+    if (e.target.closest('.lnk') || e.target.closest('.copy-id')) return;
     const row = e.target.closest('tr.srow');
     if (!row) return;
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleRow(row); }
@@ -622,11 +895,10 @@
     });
   }
 
-  /** Clean repo/workspace name: last path segment, de-duplicated, .code-workspace stripped. */
   function repoName(ws) {
     if (!ws) return '—';
     let parts = ws.replace(/\\/g, '/').split('/').filter(Boolean);
-    parts = parts.filter((p, i) => i === 0 || p !== parts[i - 1]); // drop repeated segments
+    parts = parts.filter((p, i) => i === 0 || p !== parts[i - 1]);
     let last = parts[parts.length - 1] || '';
     last = last.replace(/\.code-workspace$/i, '');
     return last || '—';
@@ -637,21 +909,35 @@
     return `<span class="ws-chip${here ? ' here' : ''}" title="${esc(tip)}">${here ? '● ' : ''}${esc(repoName(ws))}</span>`;
   }
 
-  // --- canvas chart: stacked token bars per source + cost line ---
+  // --- interactive canvas chart: gridlines, axes, rounded stacked bars, cost line, hover tooltip ---
+  function roundRectTop(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h);
+    ctx.beginPath();
+    ctx.moveTo(x, y + h);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   function renderChart(daily) {
     const canvas = $('chart');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const ratio = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
-    const cssW = Math.max(320, Math.round(rect.width)), cssH = 150;
-    canvas.width = Math.round(cssW * ratio); canvas.height = Math.round(cssH * ratio);
+    const cssW = Math.max(320, Math.round(rect.width || 640)), cssH = 200;
+    canvas.width = Math.round(cssW * ratio);
+    canvas.height = Math.round(cssH * ratio);
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
 
-    const SRCS = ['claudeCode', 'copilot', 'codex', 'opencode'];
-    const COLORS = { claudeCode: '#e07b4f', copilot: '#58a6ff', codex: '#3fb68b', opencode: '#e3b341' };
+    const p = palette();
     const byDay = new Map();
-    for (const r of daily) {
+    for (const r of daily || []) {
       if (!byDay.has(r.day)) byDay.set(r.day, { claudeCode: { t: 0, c: 0 }, copilot: { t: 0, c: 0 }, codex: { t: 0, c: 0 }, opencode: { t: 0, c: 0 } });
       const e = byDay.get(r.day);
       if (e[r.source]) { e[r.source].t += r.tokens || 0; e[r.source].c += visibleCost(r); }
@@ -659,40 +945,178 @@
     const days = [...byDay.keys()].sort().slice(-30);
     $('chartNote').textContent = 'bars = tokens/day, line = ' + (showEstimates ? 'cost/day (incl. estimates)' : 'billed cost/day (estimates hidden)')
       + (byDay.size > 30 ? ' · last 30 active days' : '');
-    if (!days.length) { ctx.fillStyle = '#888'; ctx.font = '12px sans-serif'; ctx.fillText('No daily data in this window.', 10, 24); return; }
+    if (!days.length) {
+      chartLayout = null;
+      ctx.fillStyle = p.axis;
+      ctx.font = '12px sans-serif';
+      ctx.fillText('No daily data in this window.', 16, cssH / 2);
+      return;
+    }
 
     const sumT = (d) => SRCS.reduce((a, s) => a + byDay.get(d)[s].t, 0);
     const sumC = (d) => SRCS.reduce((a, s) => a + byDay.get(d)[s].c, 0);
     const maxTok = Math.max(1, ...days.map(sumT));
-    const maxCost = Math.max(0.0001, ...days.map(sumC));
-    const padB = 18, padT = 8, h = cssH - padB - padT, bw = cssW / days.length, barW = Math.min(22, bw * 0.6);
+    const maxCost = Math.max(0.01, ...days.map(sumC));
 
-    days.forEach((d, i) => {
-      const e = byDay.get(d), x = i * bw + (bw - barW) / 2;
-      let y = padT + h;
-      for (const s of SRCS) {
-        const segH = (e[s].t / maxTok) * h;
-        y -= segH;
-        ctx.fillStyle = COLORS[s]; ctx.fillRect(x, y, barW, segH);
+    const padL = 48, padR = 46, padT = 14, padB = 26;
+    const plotW = cssW - padL - padR;
+    const plotH = cssH - padT - padB;
+    const bw = plotW / days.length;
+    const barW = Math.min(28, Math.max(6, bw * 0.62));
+    chartLayout = { days, byDay, padL, padR, padT, padB, plotW, plotH, bw, cssW, cssH, sumT, sumC, maxTok, maxCost };
+
+    // Horizontal dashed gridlines + dual Y-axis ticks
+    const ticks = 3;
+    ctx.font = '10px sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let t = 0; t <= ticks; t++) {
+      const frac = t / ticks;
+      const y = padT + plotH - frac * plotH;
+      ctx.strokeStyle = p.grid;
+      ctx.lineWidth = 1;
+      ctx.setLineDash(t === 0 ? [] : [3, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(cssW - padR, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = p.axis;
+      ctx.textAlign = 'right';
+      ctx.fillText(fmtTok(Math.round(maxTok * frac)), padL - 7, y);
+      if (maxCost > 0.01) {
+        ctx.textAlign = 'left';
+        ctx.fillText('$' + (maxCost * frac).toFixed(maxCost < 5 ? 1 : 0), cssW - padR + 7, y);
       }
-    });
-    ctx.strokeStyle = '#7ad17a'; ctx.lineWidth = 1.5; ctx.beginPath();
+    }
+
+    // Hover column highlight
+    if (chartHoverIdx >= 0 && chartHoverIdx < days.length) {
+      const hx = padL + chartHoverIdx * bw;
+      ctx.fillStyle = 'rgba(167, 139, 250, 0.09)';
+      ctx.fillRect(hx, padT, bw, plotH);
+    }
+
+    // Stacked bars with rounded top cap
     days.forEach((d, i) => {
-      const cost = sumC(d), x = i * bw + bw / 2, y = padT + h - (cost / maxCost) * h;
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+      const e = byDay.get(d);
+      const x = padL + i * bw + (bw - barW) / 2;
+      const activeSrcs = SRCS.filter((s) => e[s].t > 0);
+      let y = padT + plotH;
+      activeSrcs.forEach((s, si) => {
+        const segH = (e[s].t / maxTok) * plotH;
+        y -= segH;
+        ctx.fillStyle = p[s];
+        ctx.globalAlpha = chartHoverIdx === -1 || chartHoverIdx === i ? 0.92 : 0.45;
+        if (si === activeSrcs.length - 1) roundRectTop(ctx, x, y, barW, segH, 4);
+        else ctx.fillRect(x, y, barW, segH);
+      });
+    });
+    ctx.globalAlpha = 1;
+
+    // Smooth cost line + node dots
+    ctx.strokeStyle = p.costLine;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    days.forEach((d, i) => {
+      const cx = padL + i * bw + bw / 2;
+      const cy = padT + plotH - (sumC(d) / maxCost) * plotH;
+      i === 0 ? ctx.moveTo(cx, cy) : ctx.lineTo(cx, cy);
     });
     ctx.stroke();
-    ctx.fillStyle = '#888'; ctx.font = '9px sans-serif';
-    ctx.fillText(days[0].slice(5), 0, cssH - 4);
-    ctx.fillText(days[days.length - 1].slice(5), cssW - 28, cssH - 4);
+
+    days.forEach((d, i) => {
+      const cx = padL + i * bw + bw / 2;
+      const cy = padT + plotH - (sumC(d) / maxCost) * plotH;
+      const isActive = i === chartHoverIdx;
+      if (isActive) {
+        ctx.fillStyle = p.costLine;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = isActive ? p.costLine : cssVar('--card-bg', '#1e1e22');
+      ctx.strokeStyle = p.costLine;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(cx, cy, isActive ? 4 : 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    });
+
+    // Evenly spaced X-axis labels
+    const labelCount = Math.min(days.length, Math.max(2, Math.floor(plotW / 76)));
+    const step = days.length > 1 ? (days.length - 1) / (labelCount - 1) : 1;
+    ctx.fillStyle = p.axis;
+    ctx.font = '10px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    const drawn = new Set();
+    for (let k = 0; k < labelCount; k++) {
+      const idx = Math.round(k * step);
+      if (drawn.has(idx)) continue;
+      drawn.add(idx);
+      const cx = padL + idx * bw + bw / 2;
+      ctx.fillText(days[idx].slice(5), cx, padT + plotH + 8);
+    }
   }
 
-  // Restore persisted filters (webview state survives reloads / tab hides).
+  function updateChartTooltip(clientX) {
+    const tt = $('chartTooltip');
+    const canvas = $('chart');
+    if (!tt || !canvas || !chartLayout) { if (tt) tt.classList.add('hidden'); return; }
+    const rect = canvas.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const { days, byDay, padL, bw, plotW, sumT, sumC } = chartLayout;
+    if (x < padL || x > padL + plotW) {
+      if (chartHoverIdx !== -1) { chartHoverIdx = -1; renderChart(lastDaily); }
+      tt.classList.add('hidden');
+      return;
+    }
+    const idx = Math.max(0, Math.min(days.length - 1, Math.floor((x - padL) / bw)));
+    if (idx !== chartHoverIdx) { chartHoverIdx = idx; renderChart(lastDaily); }
+    const day = days[idx];
+    const e = byDay.get(day);
+    const rows = SRCS.filter((s) => e[s].t > 0).map((s) =>
+      `<div class="tt-row"><span class="tt-label"><i class="dot ${srcAbbr(s)}"></i>${SRC[s]}</span><span>${fmtTok(e[s].t)}</span></div>`
+    ).join('');
+    tt.innerHTML = `<div class="tt-date">${esc(day)}</div>
+      ${rows}
+      <div class="tt-row tt-total"><span>Total</span><span>${fmtTok(sumT(day))} · ${showEstimates ? '≈' : ''}${fmtUSD(sumC(day))}</span></div>`;
+    tt.classList.remove('hidden');
+    const ttW = tt.offsetWidth || 185;
+    const rawLeft = padL + idx * bw + bw / 2 + 12;
+    tt.style.left = (rawLeft + ttW > rect.width - 8 ? Math.max(4, rawLeft - ttW - 24) : rawLeft) + 'px';
+  }
+
+  const chartCanvas = $('chart');
+  if (chartCanvas) {
+    chartCanvas.addEventListener('mousemove', (e) => updateChartTooltip(e.clientX));
+    chartCanvas.addEventListener('mouseleave', () => {
+      chartHoverIdx = -1;
+      const tt = $('chartTooltip');
+      if (tt) tt.classList.add('hidden');
+      renderChart(lastDaily);
+    });
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    const ro = new ResizeObserver(() => {
+      if (currentTab === 'overview' && lastDaily.length) safe('chart', () => renderChart(lastDaily));
+    });
+    const wrap = $('chartWrap');
+    if (wrap) ro.observe(wrap);
+  }
+
+  // Restore persisted state
   if (saved.window) { windowSel.value = saved.window; customRange.classList.toggle('hidden', saved.window !== 'custom'); }
   if (saved.from) fromDate.value = saved.from;
   if (saved.to) toDate.value = saved.to;
   if (saved.search) $('search').value = saved.search;
   sourceSel.value = currentSource;
+  if (saved.tab) switchTab(saved.tab);
+  updateSourceChip();
 
   refresh();
 })();

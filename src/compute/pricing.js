@@ -5,8 +5,92 @@
  */
 
 const crypto = require('crypto');
+const fs = require('fs');
 const claudeTable = require('../sources/claudeCode/pricing.json');
 const openaiTable = require('../sources/codex/pricing.json');
+const log = require('../utils/logger');
+
+let _overrideCache = { path: null, sig: null, data: null };
+
+function normalizeTableOverrides(section) {
+  if (!section || typeof section !== 'object') return { models: {}, aliases: {} };
+  const models = section.models && typeof section.models === 'object' ? section.models : {};
+  const aliases = section.aliases && typeof section.aliases === 'object' ? section.aliases : {};
+  return { models, aliases };
+}
+
+/**
+ * Load optional local pricing overrides from disk (strictly offline — no URLs).
+ * Accepted shape:
+ *   {
+ *     "claude": { "models": { ... }, "aliases": { ... } },
+ *     "openai": { "models": { ... }, "aliases": { ... } },
+ *     "models": { ... },   // shared custom models applied to both tables
+ *     "aliases": { ... }
+ *   }
+ * Cached by file path + mtime + size; invalid/missing files degrade safely to bundled tables.
+ */
+function loadPricingOverrides(overridePath) {
+  const filePath = typeof overridePath === 'string' ? overridePath.trim() : '';
+  if (!filePath) return null;
+  let st;
+  try {
+    st = fs.statSync(filePath);
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  const sig = `${Math.floor(st.mtimeMs)}:${st.size}`;
+  if (_overrideCache.path === filePath && _overrideCache.sig === sig) {
+    return _overrideCache.data;
+  }
+  try {
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') throw new Error('override file must contain a JSON object');
+    const shared = normalizeTableOverrides(parsed);
+    const claude = normalizeTableOverrides(parsed.claude);
+    const openai = normalizeTableOverrides(parsed.openai);
+    const data = {
+      hash: crypto.createHash('sha1').update(raw).digest('hex'),
+      claude: {
+        models: { ...shared.models, ...claude.models },
+        aliases: { ...shared.aliases, ...claude.aliases },
+      },
+      openai: {
+        models: { ...shared.models, ...openai.models },
+        aliases: { ...shared.aliases, ...openai.aliases },
+      },
+    };
+    _overrideCache = { path: filePath, sig, data };
+    return data;
+  } catch (err) {
+    log.warn('failed to load pricing overrides:', filePath, err.message);
+    _overrideCache = { path: filePath, sig, data: null };
+    return null;
+  }
+}
+
+function isValidRate(rec) {
+  return rec && typeof rec === 'object' && Number.isFinite(rec.input) && Number.isFinite(rec.output);
+}
+
+function mergeTable(base, override) {
+  if (!override) return base;
+  const models = { ...base.models };
+  for (const [k, v] of Object.entries(override.models)) {
+    const key = String(k).trim().toLowerCase();
+    if (!key || !isValidRate(v)) continue;
+    models[key] = { ...(models[key] || {}), ...v };
+  }
+  const aliases = { ...(base.aliases || {}) };
+  for (const [k, v] of Object.entries(override.aliases)) {
+    const key = String(k).trim().toLowerCase();
+    const target = typeof v === 'string' ? v.trim().toLowerCase() : '';
+    if (key && target) aliases[key] = target;
+  }
+  return { ...base, models, aliases };
+}
 
 function lookup(table, candidates) {
   for (const id of candidates) {
@@ -32,21 +116,29 @@ function normalizeClaudeId(modelId) {
 
 /**
  * @param {string} modelId e.g. "claude-opus-4-8", "claude-haiku-4-5-20251001"
+ * @param {{pricingOverridePath?:string}} [opts]
  * @returns {{input:number, output:number, cacheRead:number, cacheWrite5m:number, cacheWrite1h:number, longContext?:Object, model:string}|null}
  */
-function getClaudePricing(modelId) {
+function getClaudePricing(modelId, opts = {}) {
   if (!modelId) return null;
-  return lookup(claudeTable, [normalizeClaudeId(modelId)]);
+  const ov = opts && opts.pricingOverridePath ? loadPricingOverrides(opts.pricingOverridePath) : null;
+  const table = ov ? mergeTable(claudeTable, ov.claude) : claudeTable;
+  const raw = String(modelId).trim().toLowerCase();
+  return lookup(table, [raw, normalizeClaudeId(modelId)]);
 }
 
 /**
  * @param {string} modelId e.g. "gpt-5.1-codex", "gpt-5-mini", "o4-mini"
+ * @param {{pricingOverridePath?:string}} [opts]
  * @returns {{input:number, output:number, cacheRead:number, cacheWrite:number, longContext?:Object, model:string}|null}
  */
-function getOpenAIPricing(modelId) {
+function getOpenAIPricing(modelId, opts = {}) {
   if (!modelId) return null;
-  const id = String(modelId).trim().toLowerCase().replace(/^.*\//, '');
-  return lookup(openaiTable, [id, id.replace(/-\d{4}-\d{2}-\d{2}$/, '')]);
+  const ov = opts && opts.pricingOverridePath ? loadPricingOverrides(opts.pricingOverridePath) : null;
+  const table = ov ? mergeTable(openaiTable, ov.openai) : openaiTable;
+  const raw = String(modelId).trim().toLowerCase();
+  const id = raw.replace(/^.*\//, '');
+  return lookup(table, [raw, id, id.replace(/-\d{4}-\d{2}-\d{2}$/, '')]);
 }
 
 /** Pricing provenance for docs/diagnostics. */
@@ -56,12 +148,14 @@ const PRICING_META = { claude: claudeTable._meta, openai: openaiTable._meta };
  * Stable fingerprint of everything that affects estimated costs. When it changes,
  * stored costs are recalculated from stored token counts.
  */
-function pricingSignature({ cacheWriteTtl } = {}) {
+function pricingSignature({ cacheWriteTtl, pricingOverridePath } = {}) {
+  const ov = pricingOverridePath ? loadPricingOverrides(pricingOverridePath) : null;
   return crypto.createHash('sha1')
     .update(JSON.stringify(claudeTable))
     .update(JSON.stringify(openaiTable))
     .update(cacheWriteTtl === '1h' ? '1h' : '5m')
+    .update(ov ? ov.hash : '')
     .digest('hex');
 }
 
-module.exports = { getClaudePricing, getOpenAIPricing, normalizeClaudeId, pricingSignature, PRICING_META };
+module.exports = { getClaudePricing, getOpenAIPricing, normalizeClaudeId, loadPricingOverrides, pricingSignature, PRICING_META };

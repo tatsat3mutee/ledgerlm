@@ -46,6 +46,9 @@
       document.getElementById('themeVars').textContent =
         ':root{' + Object.entries(v).map(([k, val]) => k + ':' + val).join(';') + '}' +
         'body{background:var(--vscode-editor-background);color:var(--vscode-foreground)}';
+      document.addEventListener('DOMContentLoaded', () => {
+        document.body.classList.add(dark ? 'vscode-dark' : 'vscode-light');
+      });
     })();
 
     // --- VS Code API stub + mock RPC host ---
@@ -165,7 +168,15 @@
               latest: { session: norm(Object.assign({}, DASH.latest.session)), models: DASH.latest.models.map(norm) },
               status: { readOnly: false, syncing: false },
             }));
-            case 'getSessions': return respond({ rows: SESSIONS.map((s) => norm(Object.assign({}, s))), total: SESSIONS.length });
+            case 'getSessions': {
+              const q = ((msg.params && msg.params.search) || '').trim().toLowerCase();
+              const src = (msg.params && msg.params.source) || '';
+              const filtered = SESSIONS.filter((s) =>
+                (!src || s.source === src) &&
+                (!q || (s.title || '').toLowerCase().includes(q) || (s.workspace || '').toLowerCase().includes(q))
+              );
+              return respond({ rows: filtered.map((s) => norm(Object.assign({}, s))), total: filtered.length });
+            }
             case 'getToolUsage': return respond(TOOL_USAGE.map((t) => Object.assign({ timed_calls: t.total_dur_ms > 0 ? t.calls : 0 }, t)));
             case 'getSessionModels': return respond((SESSION_MODELS[msg.params.sessionId] || MODELS.slice(0, 2)).map((m) => norm(Object.assign({}, m))));
             default: return respond(null);
@@ -177,8 +188,26 @@
 </head>
 <body>
   <header class="topbar">
-    <h1>LedgerLM <span id="readOnlyBadge" class="badge hidden">read-only</span></h1>
+    <div class="brand">
+      <svg class="logo-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="llg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#a78bfa" />
+            <stop offset="100%" stop-color="#38bdf8" />
+          </linearGradient>
+        </defs>
+        <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#llg)" fill-opacity="0.16" stroke="url(#llg)" stroke-width="1.5" />
+        <rect x="6" y="13" width="3" height="5" rx="1" fill="#e07b4f" />
+        <rect x="10.5" y="9" width="3" height="9" rx="1" fill="#58a6ff" />
+        <rect x="15" y="6" width="3" height="12" rx="1" fill="#3fb68b" />
+      </svg>
+      <h1>LedgerLM</h1>
+      <span id="privacyBadge" class="pill-badge pill-privacy hidden">redacted</span>
+      <span id="readOnlyBadge" class="pill-badge pill-readonly hidden">read-only</span>
+    </div>
+
     <div class="controls">
+      <button id="activeSourceChip" class="filter-chip hidden" type="button" title="Clear source filter"></button>
       <select id="windowSel" class="sel" title="Time window">
         <option value="0">All time</option>
         <option value="1">Last 1h</option>
@@ -202,108 +231,142 @@
         <option value="codex">Codex</option>
         <option value="opencode">OpenCode</option>
       </select>
-      <button id="syncBtn" class="btn">Sync</button>
-      <button id="exportCsvBtn" class="btn">Export CSV</button>
-      <button id="exportJsonBtn" class="btn">Export JSON</button>
+      <button id="syncBtn" class="btn btn-primary" type="button">
+        <svg class="btn-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+        <span>Sync</span>
+      </button>
+      <div class="btn-group" role="group" aria-label="Export">
+        <button id="exportCsvBtn" class="btn btn-ghost" type="button">CSV</button>
+        <button id="exportJsonBtn" class="btn btn-ghost" type="button">JSON</button>
+      </div>
     </div>
   </header>
 
-  <div id="status" class="status hidden"></div>
+  <div id="status" class="status hidden" role="status" aria-live="polite"></div>
 
-  <nav class="tabs" id="tabs">
-    <button data-tab="overview" class="active">Overview</button>
-    <button data-tab="sessions">Sessions</button>
-    <button data-tab="models">Models</button>
-    <button data-tab="agents">Agents &amp; Tools</button>
-  </nav>
+  <div class="tabs-bar">
+    <nav class="tabs" id="tabs" role="tablist">
+      <button data-tab="overview" class="active" role="tab" aria-selected="true">Overview</button>
+      <button data-tab="sessions" role="tab" aria-selected="false">Sessions <span class="tab-count hidden" id="countSessions"></span></button>
+      <button data-tab="models" role="tab" aria-selected="false">Models <span class="tab-count hidden" id="countModels"></span></button>
+      <button data-tab="agents" role="tab" aria-selected="false">Agents &amp; Tools <span class="tab-count hidden" id="countAgents"></span></button>
+    </nav>
+    <span class="kbd-hint muted" aria-hidden="true"><kbd>1</kbd>–<kbd>4</kbd> tabs · <kbd>/</kbd> search · <kbd>r</kbd> sync</span>
+  </div>
 
   <div class="tab-page" id="page-overview">
-  <section class="cards" id="cards"></section>
+    <section class="kpi-grid" id="cards"></section>
+    <section class="source-strip hidden" id="sourceStrip"></section>
+    <section class="insights hidden" id="insightsStrip"></section>
 
-  <section class="panel" id="deepDive">
-    <h2>Token deep dive</h2>
-    <div class="tokbar" id="tokBar"></div>
-    <div class="tok-legend" id="tokLegend"></div>
-    <div class="hit-row" id="hitRow"></div>
-    <div class="ministats" id="tokStats"></div>
-    <div class="cause-row" id="causeRow"></div>
-  </section>
+    <section id="budgetSection" class="budget hidden">
+      <div class="budget-row" id="budgetDay"></div>
+      <div class="budget-row" id="budgetWeek"></div>
+    </section>
 
-  <section class="panel latest hidden" id="latestPanel">
-    <h2>Latest session</h2>
-    <div id="latestBody"></div>
-  </section>
+    <section class="panel chart-panel">
+      <div class="panel-head">
+        <h2>Daily usage</h2>
+        <span class="muted panel-sub" id="chartNote">bars = tokens/day, line = cost/day</span>
+      </div>
+      <div class="chart-wrap" id="chartWrap">
+        <canvas id="chart" height="200"></canvas>
+        <div id="chartTooltip" class="chart-tooltip hidden" role="tooltip"></div>
+      </div>
+      <div class="legend">
+        <span><i class="dot cc"></i> Claude Code</span>
+        <span><i class="dot cp"></i> Copilot</span>
+        <span><i class="dot cx"></i> Codex</span>
+        <span><i class="dot oc"></i> OpenCode</span>
+        <span class="legend-line"><i class="line-swatch"></i> Cost / day</span>
+      </div>
+    </section>
 
-  <section id="budgetSection" class="budget hidden">
-    <div class="budget-row" id="budgetDay"></div>
-    <div class="budget-row" id="budgetWeek"></div>
-  </section>
+    <div class="overview-split">
+      <section class="panel" id="deepDive">
+        <h2>Token deep dive</h2>
+        <div class="tokbar" id="tokBar"></div>
+        <div class="tok-legend" id="tokLegend"></div>
+        <div class="hit-row" id="hitRow"></div>
+        <div class="ministats" id="tokStats"></div>
+        <div class="cause-row" id="causeRow"></div>
+      </section>
 
-  <section class="panel">
-    <h2>Daily usage</h2>
-    <canvas id="chart" height="160"></canvas>
-    <div class="legend">
-      <span><i class="dot cc"></i> Claude Code</span>
-      <span><i class="dot cp"></i> Copilot</span>
-      <span><i class="dot cx"></i> Codex</span>
-      <span><i class="dot oc"></i> OpenCode</span>
-      <span class="muted" id="chartNote">bars = tokens/day, line = cost/day</span>
+      <section class="panel" id="mixPanel">
+        <h2>Source mix</h2>
+        <div id="sourceMix" class="mix-body"></div>
+      </section>
     </div>
-  </section>
+
+    <section class="panel latest hidden" id="latestPanel">
+      <h2>Latest session</h2>
+      <div id="latestBody"></div>
+    </section>
   </div>
 
   <div class="tab-page hidden" id="page-models">
-  <section class="panel">
-    <h2>By model</h2>
-    <table id="modelsTable"><thead><tr>
-      <th>Source</th><th>Model</th><th class="num">Calls</th>
-      <th class="num">Fresh in</th><th class="num">Cached</th><th class="num">Cache wr</th><th class="num">Output</th>
-      <th class="num">Cache&nbsp;hit</th><th class="num">Cost</th>
-    </tr></thead><tbody></tbody></table>
-  </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>By model</h2>
+        <span class="muted panel-sub">sorted by cost, then token volume</span>
+      </div>
+      <table id="modelsTable"><thead><tr>
+        <th>Source</th><th>Model</th><th class="num">Calls</th>
+        <th class="num">Fresh in</th><th class="num">Cached</th><th class="num">Cache wr</th><th class="num">Output</th>
+        <th>Share</th><th class="num">Cache&nbsp;hit</th><th class="num">Cost</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
   </div>
 
   <div class="tab-page hidden" id="page-sessions">
-  <section class="panel">
-    <h2>Sessions <span class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">— click a row for per-model detail</span></h2>
-    <input id="search" class="search" type="text" placeholder="Filter by title or workspace…" />
-    <table id="sessionsTable"><thead><tr>
-      <th data-sort="source">Source</th>
-      <th data-sort="title">Title</th>
-      <th data-sort="workspace">Workspace</th>
-      <th data-sort="tokens" class="num">Tokens</th>
-      <th data-sort="cache" class="num">Cache&nbsp;hit</th>
-      <th data-sort="cost_usd" class="num">Cost</th>
-      <th data-sort="when">When</th>
-    </tr></thead><tbody></tbody></table>
-    <div id="pager" class="pager hidden">
-      <button id="prevPage" class="btn" type="button">← Previous</button>
-      <span id="pageInfo" class="muted"></span>
-      <button id="nextPage" class="btn" type="button">Next →</button>
-    </div>
-  </section>
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Sessions</h2>
+        <span class="muted panel-sub">click or press Enter on a row for per-model detail</span>
+      </div>
+      <div class="search-wrap">
+        <svg class="search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="search" class="search" type="text" placeholder="Filter by title or workspace… (press / to focus)" />
+      </div>
+      <table id="sessionsTable"><thead><tr>
+        <th data-sort="source" tabindex="0">Source</th>
+        <th data-sort="title" tabindex="0">Title</th>
+        <th data-sort="workspace" tabindex="0">Workspace</th>
+        <th data-sort="tokens" class="num" tabindex="0">Tokens</th>
+        <th data-sort="cache" class="num" tabindex="0">Cache&nbsp;hit</th>
+        <th data-sort="cost_usd" class="num" tabindex="0">Cost</th>
+        <th data-sort="when" tabindex="0">When</th>
+      </tr></thead><tbody></tbody></table>
+      <div id="pager" class="pager hidden">
+        <button id="prevPage" class="btn" type="button">← Previous</button>
+        <span id="pageInfo" class="muted"></span>
+        <button id="nextPage" class="btn" type="button">Next →</button>
+      </div>
+    </section>
   </div>
 
   <div class="tab-page hidden" id="page-agents">
-  <section class="cards" id="agentCards"></section>
-  <section class="panel">
-    <h2>Subagents</h2>
-    <table id="subagentsTable"><thead><tr>
-      <th>Agent</th><th class="num">Invocations</th><th class="num">Sessions</th><th>Last used</th>
-    </tr></thead><tbody></tbody></table>
-  </section>
-  <section class="panel">
-    <h2>Tools</h2>
-    <table id="toolsTable"><thead><tr>
-      <th>Tool</th><th class="num">Calls</th><th class="num">Errors</th><th class="num">Avg time</th><th class="num">Sessions</th><th>Last used</th>
-    </tr></thead><tbody></tbody></table>
-  </section>
-  <section class="panel">
-    <h2>Skills &amp; hooks</h2>
-    <table id="skillsTable"><thead><tr>
-      <th>Kind</th><th>Name</th><th class="num">Calls</th><th class="num">Avg time</th><th>Last used</th>
-    </tr></thead><tbody></tbody></table>
-  </section>
+    <section class="kpi-grid" id="agentCards"></section>
+    <div class="overview-split">
+      <section class="panel">
+        <h2>Subagents</h2>
+        <table id="subagentsTable"><thead><tr>
+          <th>Agent</th><th class="num">Invocations</th><th class="num">Sessions</th><th>Last used</th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+      <section class="panel">
+        <h2>Skills &amp; hooks</h2>
+        <table id="skillsTable"><thead><tr>
+          <th>Kind</th><th>Name</th><th class="num">Calls</th><th class="num">Avg time</th><th>Last used</th>
+        </tr></thead><tbody></tbody></table>
+      </section>
+    </div>
+    <section class="panel">
+      <h2>Tools</h2>
+      <table id="toolsTable"><thead><tr>
+        <th>Tool</th><th class="num">Calls</th><th>Volume</th><th class="num">Errors</th><th class="num">Avg time</th><th class="num">Sessions</th><th>Last used</th>
+      </tr></thead><tbody></tbody></table>
+    </section>
   </div>
 
   <footer class="foot">
@@ -311,8 +374,8 @@
     <span class="foot-item"><span class="key">≈ est</span> Claude Code / Codex / OpenCode estimate</span>
     <span class="foot-item"><span class="key">≥</span> lower bound (some calls unpriced or estimates hidden)</span>
     <span class="foot-item"><span class="key">—</span> no reliable cost → tokens shown</span>
-    <span class="foot-item"><span class="key">⚠</span> some calls have no reliable price (hover for counts)</span>
-    <span class="foot-item muted">All data read locally · nothing leaves your machine</span>
+    <span class="foot-item"><span class="key">⚠</span> some calls have no reliable price</span>
+    <span class="foot-item foot-local">100% local · zero outbound requests</span>
   </footer>
 
   <script src="../../src/ui/app.js"></script>

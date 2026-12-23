@@ -286,3 +286,57 @@ describe('migration from older databases', () => {
     db.close();
   });
 });
+
+describe('enterprise readiness (privacy, overrides, pruning)', () => {
+  it('scrubs prompt titles and hashes workspace paths in redacted mode and restores when turned off', async () => {
+    const db = await openDb();
+    await fullSync(db, config);
+    expect(db.scalar("SELECT title FROM sessions WHERE session_id = 'cc:aaaa-1111'")).toMatch(/Refactor the auth module/);
+
+    await fullSync(db, { ...config, privacyMode: 'redacted' });
+    const redacted = db.queryOne("SELECT title, workspace FROM sessions WHERE session_id = 'cc:aaaa-1111'");
+    expect(redacted.title).toBeNull();
+    expect(redacted.workspace).toMatch(/^ws-[0-9a-f]{8}$/);
+
+    // Exporting with privacyMode redacted stays clean.
+    const exp = JSON.parse(buildExport(db, { format: 'json', privacyMode: 'redacted' }).data);
+    expect(exp.every((r) => r.title === null && /^ws-[0-9a-f]{8}$/.test(r.workspace))).toBe(true);
+
+    // Turning privacy mode back off re-syncs titles from existing logs.
+    await fullSync(db, { ...config, privacyMode: 'off' });
+    expect(db.scalar("SELECT title FROM sessions WHERE session_id = 'cc:aaaa-1111'")).toMatch(/Refactor the auth module/);
+    db.close();
+  });
+
+  it('recalculates stored estimates when a local pricingOverridePath file changes', async () => {
+    const overrideFile = path.join(tmp, 'enterprise-pricing.json');
+    fs.writeFileSync(overrideFile, JSON.stringify({
+      claude: { models: { 'claude-haiku-4-5': { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite5m: 0.5, cacheWrite1h: 1 } } },
+    }));
+    const db = await openDb();
+    await fullSync(db, config);
+    const before = db.scalar("SELECT cost_usd FROM sessions WHERE session_id = 'cc:bbbb-2222'");
+
+    const res = await fullSync(db, { ...config, pricingOverridePath: overrideFile });
+    expect(res.recalculated).toBe(4);
+    const after = db.scalar("SELECT cost_usd FROM sessions WHERE session_id = 'cc:bbbb-2222'");
+    expect(after).toBeLessThan(before);
+    db.close();
+  });
+
+  it('prunes sessions belonging to removed legacy sources', async () => {
+    const db = await openDb();
+    await fullSync(db, config);
+    db.run("INSERT INTO sessions (session_id, source) VALUES ('gm:old-1', 'geminiCli')");
+    db.run("INSERT INTO llm_calls (session_id, source, ts, model) VALUES ('gm:old-1', 'geminiCli', 100, 'gemini-2.5-pro')");
+    db.run("INSERT INTO sync_log (file_path, session_id, source, mtime, size, parser_version) VALUES ('/old/gm.jsonl', 'gm:old-1', 'geminiCli', 1, 1, 1)");
+    db.persist();
+
+    const res = await fullSync(db, config);
+    expect(res.pruned).toBe(1);
+    expect(db.scalar("SELECT COUNT(*) FROM sessions WHERE source = 'geminiCli'")).toBe(0);
+    expect(db.scalar("SELECT COUNT(*) FROM llm_calls WHERE source = 'geminiCli'")).toBe(0);
+    expect(db.scalar("SELECT COUNT(*) FROM sync_log WHERE source = 'geminiCli'")).toBe(0);
+    db.close();
+  });
+});

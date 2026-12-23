@@ -150,6 +150,20 @@
           "default": true,
           "description": "Include API-equivalent cost estimates for Claude Code, Codex, and OpenCode. When off, estimates are excluded everywhere (dashboard, chart, status bar, and budget alerts) and only billed Copilot credits count, since you may pay a flat subscription (or nothing on free tiers) rather than per token."
         },
+        "ledgerLM.privacyMode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "redacted"
+          ],
+          "default": "off",
+          "description": "Controls prompt and path retention. When set to \"redacted\", raw prompt titles are stripped and workspace paths are hashed to opaque IDs (ws-<hash>) in both the local database and exports."
+        },
+        "ledgerLM.pricingOverridePath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to a local JSON file containing custom model pricing overrides or enterprise negotiated rates (offline only; no network requests are made)."
+        },
         "ledgerLM.budget.dailyUSD": {
           "type": "number",
           "default": 0,
@@ -173,7 +187,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "make:icon": "node scripts/make-icon.js",
-    "build:vsix": "npx @vscode/vsce package --out dist/",
+    "build:vsix": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx @vscode/vsce package --out dist/",
     "install:vscode": "code --install-extension dist/ledgerlm-*.vsix --force",
     "dev:vscode": "npm run build:vsix && npm run install:vscode"
   },

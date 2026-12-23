@@ -72,6 +72,7 @@ function parse(mainPath) {
 
   const models = new Set();
   let currentModel = null;
+  let lastTotalSig = null;
 
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
@@ -108,6 +109,13 @@ function parse(mainPath) {
     if (p.type !== 'token_count') continue;
     const usage = p.info && p.info.last_token_usage;
     if (!usage || typeof usage !== 'object') continue; // rate-limit-only updates carry info: null
+
+    const total = p.info && p.info.total_token_usage;
+    if (total && typeof total === 'object') {
+      const sig = `${total.input_tokens || 0}:${total.cached_input_tokens || 0}:${total.output_tokens || 0}:${total.reasoning_output_tokens || 0}:${total.total_tokens || 0}`;
+      if (sig === lastTotalSig) continue; // duplicate cumulative snapshot
+      lastTotalSig = sig;
+    }
 
     const input = usage.input_tokens || 0;
     const cached = usage.cached_input_tokens || 0;

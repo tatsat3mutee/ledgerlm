@@ -15,11 +15,13 @@ const opencode = require('../sources/opencode');
 const { computeCallCost } = require('../compute/cost');
 const { getClaudePricing, getOpenAIPricing, pricingSignature } = require('../compute/pricing');
 const { costConfidence, CONFIDENCE_SQL } = require('../compute/confidence');
+const { applyPrivacy, normalizePrivacyMode, isRedacted } = require('../compute/privacy');
 const log = require('../utils/logger');
 
-const PARSER_VERSION = 10; // bump to force a full re-sync when parsing logic changes
+const PARSER_VERSION = 11; // bump to force a full re-sync when parsing logic changes
 const ALL_SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
 const COST_SIGNATURE_KEY = 'cost_signature';
+const PRIVACY_MODE_KEY = 'privacy_mode';
 const MAX_REPORTED_FAILURES = 20;
 
 const emptyCauses = () => ({ model_switch: 0, system_prompt_change: 0, tools_changed: 0, eviction: 0 });
@@ -93,7 +95,7 @@ function priceCall(source, call, config = {}) {
     call.cost = call.cost > 0 ? call.cost : 0;
     call.costStatus = call.cost > 0 || noTokens ? 'estimate' : 'unpriced';
   } else {
-    const pricing = source === 'codex' ? getOpenAIPricing(call.model) : getClaudePricing(call.model);
+    const pricing = source === 'codex' ? getOpenAIPricing(call.model, config) : getClaudePricing(call.model, config);
     call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
     call.costStatus = pricing || noTokens ? 'estimate' : 'unpriced';
   }
@@ -170,18 +172,85 @@ function recordFailure(result, failure) {
 }
 
 /**
+ * Remove persisted sessions belonging to sources no longer supported by LedgerLM
+ * (e.g. removed legacy adapters such as Gemini CLI).
+ * @returns {number} deleted sessions
+ */
+function pruneRemovedSources(db) {
+  const placeholders = ALL_SOURCES.map((_, i) => `$s${i}`).join(', ');
+  const params = {};
+  ALL_SOURCES.forEach((s, i) => { params[`$s${i}`] = s; });
+  const stale = db.query(`SELECT session_id FROM sessions WHERE source NOT IN (${placeholders})`, params);
+  if (!stale.length) return 0;
+  db.transaction(() => {
+    for (const row of stale) {
+      db.run('DELETE FROM llm_calls WHERE session_id = $id', { $id: row.session_id });
+      db.run('DELETE FROM tool_events WHERE session_id = $id', { $id: row.session_id });
+      db.run('DELETE FROM sessions WHERE session_id = $id', { $id: row.session_id });
+      db.run('DELETE FROM sync_log WHERE session_id = $id', { $id: row.session_id });
+    }
+  });
+  log.log('pruned removed sources', { sessions: stale.length });
+  return stale.length;
+}
+
+/**
+ * Reconcile stored session titles/workspaces with `ledgerLM.privacyMode`.
+ * - Switching to "redacted" immediately scrubs stored titles and hashes workspace paths.
+ * - Switching back to "off" marks sync_log stale so logs re-sync original metadata.
+ * @returns {number} rows scrubbed or marked for re-sync
+ */
+function syncPrivacyMode(db, config = {}) {
+  const mode = normalizePrivacyMode(config.privacyMode);
+  const prev = normalizePrivacyMode(db.getMeta(PRIVACY_MODE_KEY));
+  let changed = 0;
+
+  if (isRedacted(mode)) {
+    const rows = db.query('SELECT session_id, title, workspace FROM sessions');
+    const toUpdate = [];
+    for (const r of rows) {
+      const next = applyPrivacy(r, 'redacted');
+      if (r.title !== next.title || r.workspace !== next.workspace) {
+        toUpdate.push({ $t: next.title, $w: next.workspace, $id: r.session_id });
+      }
+    }
+    if (toUpdate.length || prev !== mode) {
+      db.transaction(() => {
+        if (toUpdate.length) {
+          db.runMany('UPDATE sessions SET title = $t, workspace = $w WHERE session_id = $id', toUpdate);
+        }
+        db.setMeta(PRIVACY_MODE_KEY, mode);
+      });
+      changed = toUpdate.length;
+    }
+    return changed;
+  }
+
+  if (prev !== mode) {
+    db.transaction(() => {
+      db.run('UPDATE sync_log SET parser_version = 0');
+      db.setMeta(PRIVACY_MODE_KEY, mode);
+    });
+    changed = 1;
+  }
+  return changed;
+}
+
+/**
  * @param {import('./db').Database} db
- * @param {{sources:string[], claudeCodeHome?:string, codexHome?:string, opencodeHome?:string, cacheWriteTtl?:string}} config
- * @returns {Promise<{synced:number, skipped:number, errors:number, failures:Array<{sessionId?:string, source?:string, path?:string, message:string}>, recalculated:number, busy?:boolean}>}
+ * @param {{sources:string[], claudeCodeHome?:string, codexHome?:string, opencodeHome?:string, cacheWriteTtl?:string, privacyMode?:string, pricingOverridePath?:string}} config
+ * @returns {Promise<{synced:number, skipped:number, errors:number, failures:Array<{sessionId?:string, source?:string, path?:string, message:string}>, recalculated:number, pruned:number, busy?:boolean}>}
  */
 async function fullSync(db, config) {
-  const result = { synced: 0, skipped: 0, errors: 0, failures: [], recalculated: 0 };
+  const result = { synced: 0, skipped: 0, errors: 0, failures: [], recalculated: 0, pruned: 0 };
   if (_syncing) return { ...result, busy: true };
   _syncing = true;
 
   try {
+    result.pruned = pruneRemovedSources(db);
     result.recalculated = recalculateCosts(db, config);
-    let dirty = result.recalculated > 0;
+    const privacyChanged = syncPrivacyMode(db, config);
+    let dirty = result.pruned > 0 || result.recalculated > 0 || privacyChanged > 0;
     const descriptors = discoverAll(config, result);
 
     let lastYield = Date.now();
@@ -201,7 +270,7 @@ async function fullSync(db, config) {
   } finally {
     _syncing = false;
   }
-  log.log('fullSync done', { synced: result.synced, skipped: result.skipped, errors: result.errors, recalculated: result.recalculated });
+  log.log('fullSync done', { synced: result.synced, skipped: result.skipped, errors: result.errors, recalculated: result.recalculated, pruned: result.pruned });
   return result;
 }
 
@@ -262,9 +331,10 @@ function syncSession(db, d, config) {
 
   // Workspace: Claude Code and Codex resolve it during parse (cwd in the log);
   // Copilot and OpenCode resolve it during discovery.
-  const workspace = d.source === 'claudeCode' ? (parsed.workspace || d.projectDirName)
+  const rawWorkspace = d.source === 'claudeCode' ? (parsed.workspace || d.projectDirName)
     : d.source === 'codex' ? (parsed.workspace || d.workspace)
     : d.workspace;
+  const meta = applyPrivacy({ title: parsed.title, workspace: rawWorkspace }, config && config.privacyMode);
   const breaks = analyzeCacheBreaks(parsed.calls);
   const confidence = costConfidence(agg);
 
@@ -286,8 +356,8 @@ function syncSession(db, d, config) {
     )`, {
       $id: d.sessionId,
       $src: d.source,
-      $title: parsed.title || null,
-      $ws: workspace || null,
+      $title: meta.title,
+      $ws: meta.workspace,
       $st: parsed.firstTs,
       $et: parsed.lastTs,
       $models: JSON.stringify([...agg.models]),
@@ -355,4 +425,4 @@ function syncSession(db, d, config) {
   return true;
 }
 
-module.exports = { fullSync, syncSession, analyzeCacheBreaks, priceCall, recalculateCosts, PARSER_VERSION };
+module.exports = { fullSync, syncSession, analyzeCacheBreaks, priceCall, recalculateCosts, pruneRemovedSources, syncPrivacyMode, PARSER_VERSION };

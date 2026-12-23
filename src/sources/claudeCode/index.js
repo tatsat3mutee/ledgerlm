@@ -76,7 +76,7 @@ function discover(override) {
 function parse(mainPath, subFiles = []) {
   const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, toolEvents: [], toolUsage: [] };
   const models = new Set();
-  const seen = new Set(); // dedupe assistant messages by message.id
+  const seen = new Map(); // dedupe assistant messages by message.id -> call object
   const toolUses = new Map(); // tool_use id -> event (to attach tool_result errors)
 
   parseFile(mainPath, false, result, models, seen, toolUses);
@@ -116,18 +116,29 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
     const id = msg.id || ev.uuid;
     const parsedTs = ev.timestamp ? Math.floor(Date.parse(ev.timestamp) / 1000) : null;
     const tsSec = Number.isFinite(parsedTs) ? parsedTs : null;
-    const repeated = !!(id && seen.has(id));
+    const prevCall = id ? seen.get(id) : null;
+    const repeated = !!prevCall;
 
     // One response is split across several lines sharing message.id, each carrying some
-    // content blocks: record tool_use from every line, but usage only once.
+    // content blocks: record tool_use from every line, and merge usage so streaming
+    // chunks carrying final output_tokens are not lost.
     recordToolUse(msg.content, tsSec, result.toolEvents, toolUses, repeated);
-    if (repeated) continue;
-    if (id) seen.add(id);
-
     const u = msg.usage;
+    if (prevCall) {
+      prevCall.inputFresh = Math.max(prevCall.inputFresh, u.input_tokens || 0);
+      prevCall.cacheRead = Math.max(prevCall.cacheRead, u.cache_read_input_tokens || 0);
+      prevCall.cacheWrite = Math.max(prevCall.cacheWrite, u.cache_creation_input_tokens || 0);
+      prevCall.output = Math.max(prevCall.output, u.output_tokens || 0);
+      if (tsSec != null) {
+        if (result.firstTs == null || tsSec < result.firstTs) result.firstTs = tsSec;
+        if (result.lastTs == null || tsSec > result.lastTs) result.lastTs = tsSec;
+      }
+      continue;
+    }
+
     const model = msg.model || 'unknown';
     models.add(model);
-    result.calls.push({
+    const call = {
       ts: tsSec,
       model,
       inputFresh: u.input_tokens || 0,
@@ -136,7 +147,9 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
       output: u.output_tokens || 0,
       isSubagent: isSubagentFile || ev.isSidechain === true,
       stream: fileStream || (ev.isSidechain === true ? 'side:' + (ev.agentId || '') : 'main'),
-    });
+    };
+    result.calls.push(call);
+    if (id) seen.set(id, call);
 
     if (tsSec != null) {
       if (result.firstTs == null || tsSec < result.firstTs) result.firstTs = tsSec;

@@ -12,17 +12,17 @@ const sub = path.join(dir, 'fixtures', 'cc-sub.jsonl');
 describe('claudeCode.parse', () => {
   const parsed = claudeCode.parse(main, [sub]);
 
-  it('dedupes assistant messages by id', () => {
+  it('dedupes assistant messages by id while keeping final streaming usage', () => {
     // msg_1 appears twice; should count once. So opus(1) + haiku(1) + subagent(1) = 3.
     expect(parsed.calls.length).toBe(3);
   });
 
-  it('extracts token splits (fresh input excludes cache)', () => {
+  it('extracts token splits (fresh input excludes cache) and merges streaming chunks', () => {
     const opus = parsed.calls.find((c) => c.model === 'claude-opus-4-8');
     expect(opus.inputFresh).toBe(10);
     expect(opus.cacheRead).toBe(100);
     expect(opus.cacheWrite).toBe(50);
-    expect(opus.output).toBe(20);
+    expect(opus.output).toBe(45);
   });
 
   it('flags sub-agent calls', () => {

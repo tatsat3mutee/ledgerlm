@@ -1,0 +1,34 @@
+{
+  "_comment": "Optional local pricing override file for ledgerLM.pricingOverridePath (USD per 1M tokens). Offline only — no network calls.",
+  "claude": {
+    "models": {
+      "claude-opus-4-8": {
+        "input": 4.0,
+        "output": 20.0,
+        "cacheRead": 0.4,
+        "cacheWrite5m": 5.0,
+        "cacheWrite1h": 8.0
+      }
+    },
+    "aliases": {}
+  },
+  "openai": {
+    "models": {
+      "gpt-5.1-codex": {
+        "input": 1.0,
+        "output": 8.0,
+        "cacheRead": 0.1,
+        "cacheWrite": 0
+      }
+    },
+    "aliases": {}
+  },
+  "models": {
+    "ibm/granite-3-8b": {
+      "input": 0,
+      "output": 0,
+      "cacheRead": 0,
+      "cacheWrite": 0
+    }
+  }
+}
