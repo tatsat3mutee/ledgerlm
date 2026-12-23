@@ -582,13 +582,14 @@ function sidebarHtml(webview) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';">
   <style>
-    body{margin:0;padding:14px 20px;font:13px/1.5 var(--vscode-font-family);color:var(--vscode-foreground)}
+    body{--gold:#e5ac6c;--gold-fill:#e5ac6c;margin:0;padding:14px 20px;font:13px/1.5 var(--vscode-font-family);color:var(--vscode-foreground)}
+    body.vscode-light{--gold:#8a5712;--gold-fill:#c4853a}body.vscode-high-contrast,body.vscode-high-contrast-light{--gold:var(--vscode-foreground)}
     p,dl,dd{margin:0}.muted{color:var(--vscode-descriptionForeground)}
-    .amount{font-size:30px;font-weight:600;line-height:1.2;width:fit-content;padding-bottom:4px;border-bottom:4px double currentColor}
+    .amount{font-size:30px;font-weight:600;line-height:1.2;width:fit-content;padding-bottom:4px;color:var(--gold);border-bottom:4px double currentColor}
     dl{margin:16px 0}dl div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;border-bottom:1px solid var(--vscode-widget-border,rgba(128,128,128,.3))}
     dt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}dd{font-weight:600;font-variant-numeric:tabular-nums}
-    button{width:100%;height:28px;font:inherit;cursor:pointer;border:1px solid var(--vscode-contrastBorder,transparent);border-radius:2px;color:var(--vscode-button-foreground);background:var(--vscode-button-background)}
-    button:hover{background:var(--vscode-button-hoverBackground)}
+    button{width:100%;height:28px;font:inherit;cursor:pointer;border:1px solid var(--vscode-contrastBorder,transparent);border-radius:2px;font-weight:600;color:#1d1408;background:var(--gold-fill)}
+    button:hover{background:color-mix(in srgb,var(--gold-fill) 86%,var(--vscode-foreground))}
     button:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}
   </style></head><body>
     ${content}

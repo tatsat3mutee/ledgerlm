@@ -599,9 +599,9 @@
   // --- models and tools ---
   function renderModels({ models, cache }) {
     const total = models.reduce((a, m) => { for (const k of Object.keys(m)) if (typeof m[k] === 'number') a[k] = (a[k] || 0) + m[k]; return a; }, {});
-    const parts = [['Read from cache', total.cache_read_tokens, 0.28], ['Saved to cache', total.cache_write_tokens, 0.5], ['New input', total.input_tokens, 0.72], ['Output', total.output_tokens, 0.95]];
+    const parts = [['Read from cache', total.cache_read_tokens, 1], ['New input', total.input_tokens, 2], ['Saved to cache', total.cache_write_tokens, 3], ['Output', total.output_tokens, 4]];
     const all = tokensOf(total);
-    const fill = (o) => `color-mix(in srgb, var(--text) ${o * 100}%, transparent)`;
+    const fill = (n) => `var(--t${n})`;
     $('tokBar').innerHTML = all ? parts.filter(([, v]) => v > 0).map(([n, v, o]) => `<span title="${n}: ${tok(v)}" style="width:${v / all * 100}%;background:${fill(o)}"></span>`).join('') : '';
     $('tokLegend').innerHTML = all ? parts.map(([n, v, o]) => `<li>${key(fill(o))}${n} <b>${tok(v || 0)}</b></li>`).join('') : '';
     $('tokenNote').textContent = all ? 'Reading from the cache is the cheap part. New input and output cost the most per token.' : 'No tokens in this period.';

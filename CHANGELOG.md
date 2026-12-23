@@ -11,6 +11,7 @@ This release brings together 1.0.0 and a separate line of work on privacy, prici
 - **Your own prices** (`ledgerLM.pricingOverridePath`). Point it at a JSON file with negotiated rates or models LedgerLM does not know. It applies to Claude Code, Codex, OpenCode's estimates, and the Savings tab. See `docs/pricing-override.example.json`. A price you set also replaces the listed long-prompt price of that model, unless you give one.
 - Keyboard shortcuts: `1` to `6` for the tabs, `/` to filter sessions, `r` to sync.
 - Click a tool above the chart to see only that tool. Copy a session's ID from its details. Tool errors show as a share of calls.
+- **New colours.** Gold from the logo marks money spent, green marks money you could save, and each tool has its own colour. All were checked for colour blindness and contrast in dark and light themes, and high-contrast themes keep their own.
 - Every change to `main` is now linted, tested and packaged on GitHub. Added `SECURITY.md` and `CONTRIBUTING.md`.
 
 ### Fixed

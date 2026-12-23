@@ -11,7 +11,7 @@
 <body>
 <div class="page">
   <header class="topbar">
-    <h1>LedgerLM</h1>
+    <h1><svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9.6" cy="13.6" r="7.6"/><path d="M9.6 9.6v8M7.6 11.4h3.6a2.2 2.2 0 0 1 0 4.4H7.6"/><path d="M19 1.6l1 2.9 2.9 1-2.9 1-1 2.9-1-2.9-2.9-1 2.9-1z" fill="currentColor" stroke="none"/></svg>LedgerLM</h1>
     <div class="controls">
       <select id="windowSel" aria-label="Time period">
         <option value="month">This month</option>
@@ -34,7 +34,7 @@
         <option value="codex">Codex</option>
         <option value="opencode">OpenCode</option>
       </select>
-      <button id="syncBtn" type="button" class="btn">Sync</button>
+      <button id="syncBtn" type="button" class="btn primary">Sync</button>
     </div>
   </header>
 
@@ -125,7 +125,7 @@
   <div class="tab-page hidden" id="page-savings" role="tabpanel" aria-labelledby="tab-savings">
     <section>
       <h2>What you could save</h2>
-      <p class="amount small" id="saveTotal"></p>
+      <p class="amount small saves" id="saveTotal"></p>
       <p class="lead" id="saveNote"></p>
       <div id="findings"></div>
     </section>

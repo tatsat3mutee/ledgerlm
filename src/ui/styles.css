@@ -1,4 +1,5 @@
-/* LedgerLM. Colours come from the VS Code theme; only the four tools have colours of their own. */
+/* LedgerLM. The page follows the VS Code theme. On top of it: gold, from the logo's coin, is money
+   spent; green is money you could save; and each of the four tools has its own colour. */
 :root {
   color-scheme: light dark;
   --text: var(--vscode-foreground);
@@ -6,17 +7,30 @@
   --bg: var(--vscode-editor-background);
   --line: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-editorWidget-border, rgba(128, 128, 128, .3))));
   --track: rgba(128, 128, 128, .16);
-  --bar: rgba(128, 128, 128, .62);
-  --link: var(--vscode-textLink-foreground);
+  --gold: #e5ac6c;      /* text */
+  --gold-fill: #e5ac6c; /* bars and buttons */
+  --on-gold: #1d1408;
+  --good: #7bc47f;
+  /* Token types, cheapest to dearest. */
+  --t1: #6f4f2b; --t2: #a67b4a; --t3: #e5ac6c; --t4: #f8dcb8;
   --focus: var(--vscode-focusBorder);
-  /* Checked for colour-blind separation on dark and light backgrounds. */
-  --cc: #e76624; --cp: #338ced; --cx: #00a888; --oc: #d28e05;
+  /* Every pair checked for colour-blind separation, on dark and on light. */
+  --cc: #ec6c48; --cp: #4a8cf7; --cx: #2fb59c; --oc: #b548a6;
 }
-body.vscode-light, body.vscode-high-contrast-light { --cc: #f47230; --cp: #257de0; --cx: #00b894; --oc: #f2a600; }
+/* Built from the colours above, so they are set where the theme class can change those. */
+body { --tint: color-mix(in srgb, var(--gold-fill) 8%, var(--bg)); --tint-line: color-mix(in srgb, var(--gold-fill) 26%, var(--bg)); --bar: var(--gold-fill); --link: var(--gold); }
+body.vscode-light, body.vscode-high-contrast-light {
+  --gold: #8a5712; --gold-fill: #c4853a; --on-gold: #1d1408; --good: #2e7d32;
+  --t1: #d9a865; --t2: #b87a30; --t3: #8a5712; --t4: #54340a;
+  --cc: #e4603a; --cp: #2f6fe0; --cx: #159d84; --oc: #a2339a;
+}
+/* High-contrast themes keep their own text colour and outlines. */
+body.vscode-high-contrast { --gold: var(--text); --good: var(--text); --tint: var(--bg); --tint-line: var(--line); --link: var(--vscode-textLink-foreground); }
 
 * { box-sizing: border-box; }
 .hidden { display: none !important; }
 body {
+  accent-color: var(--gold-fill);
   margin: 0; padding: 0 24px 40px; background: var(--bg); color: var(--text);
   font: 13px/1.5 var(--vscode-font-family);
 }
@@ -32,7 +46,8 @@ section { margin-bottom: 40px; }
 
 /* top */
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 18px 0 12px; }
-.topbar h1 { font-size: 13px; font-weight: 600; }
+.topbar h1 { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; }
+.mark { width: 22px; height: 22px; flex: none; color: var(--gold); }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .custom-range { display: inline-flex; align-items: center; gap: 6px; }
 select, input[type="date"], input[type="search"], input[type="number"], input.client-input {
@@ -48,8 +63,8 @@ select { color: var(--vscode-dropdown-foreground, var(--text)); background: var(
 }
 .btn:hover { background: var(--vscode-button-secondaryHoverBackground, var(--track)); }
 .btn:disabled { opacity: .5; cursor: default; }
-.btn.primary { color: var(--vscode-button-foreground); background: var(--vscode-button-background); }
-.btn.primary:hover { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
+.btn.primary { color: var(--on-gold); background: var(--gold-fill); font-weight: 600; }
+.btn.primary:hover { background: color-mix(in srgb, var(--gold-fill) 86%, var(--text)); }
 .lnk { background: none; border: 0; padding: 0; font: inherit; color: var(--link); cursor: pointer; text-align: left; }
 .lnk:hover { text-decoration: underline; }
 
@@ -59,20 +74,21 @@ select { color: var(--vscode-dropdown-foreground, var(--text)); background: var(
   font: inherit; color: var(--vscode-panelTitle-inactiveForeground, var(--muted)); cursor: pointer; white-space: nowrap;
 }
 .tabs button:hover { color: var(--text); }
-.tabs button[aria-selected="true"] { color: var(--vscode-panelTitle-activeForeground, var(--text)); border-bottom-color: var(--vscode-panelTitle-activeBorder, var(--text)); }
+.tabs button[aria-selected="true"] { color: var(--vscode-panelTitle-activeForeground, var(--text)); border-bottom-color: var(--gold-fill); }
 .tabs button:focus-visible { outline-offset: -2px; }
 .status { padding: 8px 12px; margin-bottom: 20px; border-left: 2px solid var(--focus); background: var(--track); }
 .status.error { border-left-color: var(--vscode-errorForeground); color: var(--vscode-errorForeground); }
 
 /* the headline: a total is closed off with a double rule, as in an account book */
-.summary { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.25fr); gap: 28px 56px; align-items: start; margin-bottom: 36px; }
+.summary { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.25fr); gap: 28px 56px; align-items: start; margin-bottom: 36px; padding: 22px 26px 24px; background: var(--tint); border: 1px solid var(--tint-line); border-radius: 8px; }
 .period { margin-bottom: 4px; }
-.amount { font-size: 52px; line-height: 1.12; font-weight: 600; letter-spacing: -.02em; width: fit-content; padding-bottom: 6px; border-bottom: 4px double var(--text); }
+.amount { font-size: 52px; line-height: 1.12; font-weight: 600; letter-spacing: -.02em; width: fit-content; padding-bottom: 6px; color: var(--gold); border-bottom: 4px double currentColor; }
 .amount.small { font-size: 34px; margin-bottom: 14px; }
-.amount.words { font-size: 20px; letter-spacing: 0; border-bottom: 0; }
+.amount.saves { color: var(--good); }
+.amount.words { color: var(--text); font-size: 20px; letter-spacing: 0; border-bottom: 0; }
 .context { color: var(--muted); margin-top: 14px; max-width: 46ch; }
-.facts > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-.facts > div:first-child { border-top: 1px solid var(--line); }
+.facts > div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 8px 0; border-bottom: 1px solid var(--tint-line); }
+.facts > div:last-child { border-bottom: 0; }
 .facts dd { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
 .budgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 24px; margin-bottom: 36px; }
 .meter { height: 6px; border-radius: 3px; background: var(--track); margin-top: 6px; overflow: hidden; }
@@ -83,7 +99,7 @@ select { color: var(--vscode-dropdown-foreground, var(--text)); background: var(
 .section-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
 .toggle { display: inline-flex; gap: 14px; }
 .toggle button { background: none; border: 0; padding: 2px 0; font: inherit; color: var(--muted); cursor: pointer; border-bottom: 1px solid transparent; }
-.toggle button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--text); }
+.toggle button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--gold-fill); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-bottom: 12px; }
 .legend li { display: inline-flex; align-items: center; gap: 7px; }
 .legend button { display: inline-flex; align-items: center; gap: 7px; padding: 0; background: none; border: 0; font: inherit; color: inherit; cursor: pointer; }
@@ -96,7 +112,7 @@ kbd { padding: 0 4px; font: inherit; border: 1px solid var(--line); border-radiu
 .chart text { fill: var(--muted); font: 11px var(--vscode-font-family); font-variant-numeric: tabular-nums; }
 .chart .grid { stroke: var(--line); stroke-width: 1; shape-rendering: crispEdges; }
 .chart .band { fill: transparent; }
-.chart .band.on { fill: var(--track); }
+.chart .band.on { fill: color-mix(in srgb, var(--gold-fill) 13%, transparent); }
 .as-table { margin-top: 10px; }
 summary { cursor: pointer; color: var(--link); width: fit-content; }
 .tip {
@@ -121,7 +137,7 @@ button.rank:hover .name { color: var(--link); text-decoration: underline; }
 .cuts li, .finding { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 4px 18px; padding: 12px 0; border-top: 1px solid var(--line); }
 .cuts li:last-child, .finding:last-child { border-bottom: 1px solid var(--line); }
 .finding { padding: 18px 0; }
-.saving { font-weight: 600; font-variant-numeric: tabular-nums; }
+.saving { color: var(--good); font-weight: 600; font-variant-numeric: tabular-nums; }
 .finding .saving { font-size: 17px; line-height: 1.3; }
 .finding h3 { font-size: 13px; font-weight: 600; margin-bottom: 3px; }
 .finding p { max-width: 72ch; margin-bottom: 8px; }
@@ -137,7 +153,7 @@ th { font-weight: 400; color: var(--muted); }
 th.num, td.num { text-align: right; }
 td.wrap { white-space: normal; min-width: 210px; }
 tbody tr:hover > td { background: var(--vscode-list-hoverBackground, var(--track)); }
-tfoot td { font-weight: 600; border-bottom: 4px double var(--text); }
+tfoot td { font-weight: 600; border-bottom: 4px double var(--gold-fill); }
 .title-cell { max-width: clamp(180px, 36vw, 430px); overflow: hidden; text-overflow: ellipsis; }
 .proj-cell { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
 .tool { margin-right: 12px; }
@@ -181,7 +197,7 @@ th[data-sort]:hover, th[aria-sort="ascending"], th[aria-sort="descending"] { col
 
 @media (max-width: 720px) {
   body { padding: 0 16px 32px; }
-  .summary { grid-template-columns: 1fr; }
+  .summary { grid-template-columns: 1fr; padding: 18px; }
   .amount { font-size: 42px; }
   .cuts li, .finding { grid-template-columns: 1fr; }
 }
