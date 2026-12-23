@@ -21,6 +21,8 @@
         <option value="24">Last 24h</option>
         <option value="48">Last 48h</option>
         <option value="168">Last 7 days</option>
+        <option value="month">This month</option>
+        <option value="lastMonth">Last month</option>
         <option value="custom">Custom…</option>
       </select>
       <span id="customRange" class="custom-range hidden">
@@ -46,6 +48,8 @@
   <nav class="tabs" id="tabs" role="tablist">
     <button data-tab="overview" class="active" role="tab" aria-selected="true">Overview</button>
     <button data-tab="sessions" role="tab" aria-selected="false">Sessions</button>
+    <button data-tab="clients" role="tab" aria-selected="false">Clients</button>
+    <button data-tab="savings" role="tab" aria-selected="false">Savings</button>
     <button data-tab="models" role="tab" aria-selected="false">Models</button>
     <button data-tab="agents" role="tab" aria-selected="false">Agents &amp; Tools</button>
   </nav>
@@ -114,6 +118,40 @@
       <span id="pageInfo" class="muted"></span>
       <button id="nextPage" class="btn" type="button">Next →</button>
     </div>
+  </section>
+  </div>
+
+  <div class="tab-page hidden" id="page-clients">
+  <section class="panel">
+    <h2>Cost per client</h2>
+    <p class="lead" id="clientsNote"></p>
+    <table id="clientsTable"><thead><tr>
+      <th>Client and projects</th><th class="num">Sessions</th><th class="num">Tokens</th><th class="num">Cost</th><th>Statement</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+  <section class="panel" id="unassignedPanel">
+    <h2>Projects without a client</h2>
+    <p class="lead">Type a client name and press Enter. Folders inside a project follow it.</p>
+    <datalist id="clientNames"></datalist>
+    <table id="unassignedTable"><thead><tr>
+      <th>Project</th><th class="num">Sessions</th><th class="num">Tokens</th><th class="num">Cost</th><th>Client</th>
+    </tr></thead><tbody></tbody></table>
+  </section>
+  </div>
+
+  <div class="tab-page hidden" id="page-savings">
+  <section class="panel">
+    <h2>What you could save</h2>
+    <p class="save-total" id="saveTotal"></p>
+    <p class="lead" id="saveNote"></p>
+    <div id="findings"></div>
+  </section>
+  <section class="panel" id="filesPanel">
+    <h2>Instruction files sent with every request</h2>
+    <p class="lead">Your agent re-reads these on each call. Costs use each file's size today, so past costs are approximate.</p>
+    <table id="filesTable"><thead><tr>
+      <th>File</th><th class="num">Tokens</th><th class="num">Calls</th><th class="num">Cost</th><th>Largest sections</th>
+    </tr></thead><tbody></tbody></table>
   </section>
   </div>
 

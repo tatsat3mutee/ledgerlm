@@ -44,20 +44,20 @@ body {
 
 /* ---------- tabs ---------- */
 .tabs {
-  display: flex; gap: 2px; margin-bottom: 16px;
+  display: flex; gap: 2px; margin-bottom: 16px; overflow-x: auto; overflow-y: hidden;
   border-bottom: 1px solid var(--border);
 }
 .tabs button {
   background: transparent; border: none; cursor: pointer;
   color: var(--vscode-descriptionForeground);
   font-size: 12.5px; font-weight: 500; font-family: inherit;
-  padding: 8px 16px 10px; position: relative;
+  padding: 8px 16px 10px; position: relative; white-space: nowrap; flex: none;
   transition: color .12s ease;
 }
 .tabs button:hover { color: var(--vscode-foreground); }
 .tabs button.active { color: var(--vscode-foreground); font-weight: 650; }
 .tabs button.active::after {
-  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px;
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px;
   border-radius: 2px 2px 0 0; background: var(--grad);
 }
 
@@ -304,3 +304,24 @@ table.mini th, table.mini td { padding: 4px 8px; }
   color: var(--vscode-errorForeground, #f85149);
   border: 1px solid var(--vscode-inputValidation-errorBorder, rgba(248,81,73,.4));
 }
+
+/* ---------- clients and savings ---------- */
+.lead { margin: 0 0 14px; max-width: 72ch; color: var(--vscode-descriptionForeground); font-size: 12.5px; }
+.client-row td { padding-top: 14px; }
+.client-row .lnk { margin-right: 12px; }
+.folder-row td:first-child { padding-left: 26px; }
+.client-input { width: 170px; margin-right: 6px; }
+.save-total { font-size: 27px; font-weight: 700; letter-spacing: -.4px; line-height: 1.1; margin: 0 0 6px; }
+.finding { display: grid; grid-template-columns: 86px 1fr; gap: 18px; padding: 16px 0; border-top: 1px solid var(--border); }
+.finding-usd { font-size: 17px; font-weight: 700; text-align: left; }
+.finding h3 { font-size: 13.5px; margin: 1px 0 4px; }
+.finding p { margin: 0 0 8px; max-width: 72ch; }
+.finding details { margin-bottom: 10px; font-size: 12px; }
+.finding summary { cursor: pointer; color: var(--vscode-textLink-foreground, #4daafc); }
+.finding ul { margin: 6px 0 0; padding-left: 18px; }
+#filesTable td { vertical-align: top; }
+td.sections { white-space: normal; min-width: 220px; line-height: 1.7; }
+.client-input:focus-visible, .btn:focus-visible, .finding summary:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--accent)); outline-offset: 1px;
+}
+@media (max-width: 560px) { .finding { grid-template-columns: 1fr; gap: 4px; } }

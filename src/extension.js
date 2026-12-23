@@ -13,6 +13,8 @@ const { fullSync } = require('./db/sync');
 const queries = require('./db/queries');
 const { getBudgetStatus, checkBudgets } = require('./compute/budget');
 const { buildExport } = require('./compute/exportReport');
+const { getClientReport, assignClient, buildStatement } = require('./compute/clients');
+const { getSavings, HANDOFF_PROMPT } = require('./compute/savings');
 const { Watcher } = require('./watch/watcher');
 const { createHostRpc } = require('./shared/rpc');
 const { setGlobalStorageBase } = require('./sources/copilot/paths');
@@ -36,7 +38,7 @@ const VIEWS = {
 /** Settings whose change requires a (re)sync or cost recalculation. */
 const SYNC_KEYS = ['sources', 'claudeCodeHome', 'codexHome', 'opencodeHome', 'cacheWriteTtl'];
 /** Settings that only change how existing data is displayed. */
-const DISPLAY_KEYS = ['showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
+const DISPLAY_KEYS = ['clients', 'statement.markupPercent', 'showEstimatedCost', 'budget.dailyUSD', 'budget.weeklyUSD'];
 const READER_POLL_MS = 2000;
 
 let db = null;
@@ -80,6 +82,20 @@ function readConfig() {
     'budget.weeklyUSD': getConfigValue('budget.weeklyUSD', 0),
     debugLogging: getConfigValue('debugLogging', false),
   };
+}
+
+/**
+ * Folder -> client map. Only the user setting is read (it is application-scoped), so a
+ * repository's own .vscode/settings.json can never change who is billed.
+ */
+function readClients() {
+  const i = vscode.workspace.getConfiguration(CONFIG_NS).inspect('clients');
+  return { ...((i && i.globalValue) || {}) };
+}
+
+function readMarkup() {
+  const i = vscode.workspace.getConfiguration(CONFIG_NS).inspect('statement.markupPercent');
+  return Number(i && i.globalValue) || 0;
 }
 
 let ready = Promise.resolve();
@@ -374,6 +390,26 @@ async function exportReport({ format = 'csv', source, fromTs, toTs } = {}) {
   return { ok: true, path: uri.fsPath, rows: out.rows };
 }
 
+/** Save one client's usage statement (HTML to print or save as PDF, or CSV). */
+async function exportStatement({ client, format, source, fromTs, toTs } = {}) {
+  const fmt = format === 'csv' ? 'csv' : 'html';
+  const cfg = readConfig();
+  const out = buildStatement(db, readClients(), {
+    ...queries.normalizeFilter({ source, fromTs, toTs }),
+    client: String(client || ''), format: fmt, markupPercent: readMarkup(), includeEstimates: cfg.showEstimatedCost !== false,
+  });
+  const uri = await vscode.window.showSaveDialog({
+    defaultUri: vscode.Uri.file(path.join(require('os').homedir(), out.filename)),
+    filters: fmt === 'csv' ? { CSV: ['csv'] } : { HTML: ['html'] },
+  });
+  if (!uri) return { ok: false, cancelled: true };
+  await vscode.workspace.fs.writeFile(uri, Buffer.from(out.data, 'utf-8'));
+  const open = fmt === 'html' ? ['Open in Browser'] : [];
+  vscode.window.showInformationMessage(`LedgerLM — saved the statement for ${out.statement.client} to ${uri.fsPath}`, ...open)
+    .then((choice) => { if (choice) vscode.env.openExternal(uri); });
+  return { ok: true, path: uri.fsPath };
+}
+
 function showPanel(context) {
   if (panel) { panel.reveal(vscode.ViewColumn.One); return; }
   panel = vscode.window.createWebviewPanel(
@@ -415,6 +451,28 @@ function showPanel(context) {
   });
   handle('getSessionModels', (p) => queries.getSessionModels(db, p.sessionId, queries.normalizeFilter(p)));
   handle('getToolUsage', (p) => queries.getToolUsage(db, queries.normalizeFilter(p)));
+  handle('getClients', (p) => ({
+    ...getClientReport(db, readClients(), queries.normalizeFilter(p)),
+    markupPercent: readMarkup(),
+  }));
+  handle('setClient', async ({ workspace, client }) => {
+    const next = assignClient(readClients(), workspace, client);
+    await vscode.workspace.getConfiguration(CONFIG_NS).update('clients', next, vscode.ConfigurationTarget.Global);
+    return { ok: true };
+  });
+  handle('exportStatement', (p) => exportStatement(p));
+  handle('getSavings', (p) => getSavings(db, {
+    ...queries.normalizeFilter(p), includeEstimates: includeEstimates(), cacheWriteTtl: readConfig().cacheWriteTtl,
+  }));
+  handle('copyHandoffPrompt', async () => { await vscode.env.clipboard.writeText(HANDOFF_PROMPT); return { ok: true }; });
+  handle('openInstructionFile', async ({ path: file, line }) => {
+    // Only files the savings report itself found, never an arbitrary path from the webview.
+    const known = getSavings(db, { cacheWriteTtl: readConfig().cacheWriteTtl }).files.find((f) => f.path === file);
+    if (!known) return { opened: false };
+    const at = new vscode.Position(Math.max(0, (Number(line) || 1) - 1), 0);
+    await vscode.window.showTextDocument(vscode.Uri.file(known.path), { selection: new vscode.Range(at, at) });
+    return { opened: true };
+  });
   handle('openLog', async ({ sessionId }) => {
     // Only open paths LedgerLM itself recorded, never an arbitrary path from the webview.
     const p = sessionId ? db.scalar('SELECT source_path FROM sessions WHERE session_id = $s', { $s: String(sessionId) }) : null;

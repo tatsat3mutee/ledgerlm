@@ -68,12 +68,24 @@ A VS Code extension that tracks **token usage for Claude Code, GitHub Copilot, C
 
 Computed data lives in a local `sql.js` SQLite file under the extension's VS Code `globalStorage` (`ai-cost.db`), written atomically; a small `ai-cost.db.lock` file makes sure only one VS Code window writes it. Source logs are never modified. See [Architecture](docs/ARCHITECTURE.md).
 
+## Cost per client
+
+Open the **Clients** tab, type a client name next to a project, and press Enter. Folders inside that project follow it. **Save to print** gives you a statement for one client that you can print or save as a PDF; **Save CSV** gives you the same figures for a spreadsheet. Pick **Last month** first to get a monthly statement.
+
+Statements show project names, tools, and amounts. They never include prompts, session titles, or folder paths. Claude Code, Codex, and OpenCode amounts are estimates at public API prices, and the statement says so.
+
+LedgerLM reads the logs on one computer, so it covers one developer's work. It does not combine a team's usage yet.
+
+## Savings
+
+The **Savings** tab shows where tokens are being wasted and what to change. Each figure compares what a call cost with what it would have cost without the waste. Treat the total as an upper limit. See [Cost methodology](docs/COST-METHODOLOGY.md#savings).
+
 ## Privacy
 
 LedgerLM is **local-first and offline by design**:
 
 - **No network.** Nothing is uploaded, no analytics, no telemetry, no accounts or sign-in. The extension makes zero outbound requests.
-- **Read-only.** Your AI tool logs are opened read-only; LedgerLM never edits or deletes them.
+- **Read-only.** Your AI tool logs, and the instruction files the Savings tab measures (`CLAUDE.md`, `AGENTS.md`, `.github/copilot-instructions.md`), are opened read-only; LedgerLM never edits or deletes them.
 - **Local storage only.** All computed data stays in a SQLite file inside VS Code's `globalStorage` on your disk. Uninstalling clears it.
 - **No bundled secrets.** Pricing tables ship with the extension; no API keys are used or required.
 - **Open source.** Audit every line - see the [repository](https://github.com/tatsat3mutee/ledgerlm).
@@ -103,6 +115,8 @@ Open the dashboard from the activity-bar icon, the status bar item, or `LedgerLM
 | `ledgerLM.cacheWriteTtl` | `5m` | Cache-write pricing tier for Claude Code estimates (5-minute or 1-hour rate). Changing it recalculates stored estimates. |
 | `ledgerLM.showEstimatedCost` | `true` | Include Claude Code / Codex / OpenCode estimates. Off → billed Copilot credits only, everywhere (including budgets). |
 | `ledgerLM.budget.dailyUSD` / `weeklyUSD` | `0` | Spend thresholds (0 = off); same cost basis as `showEstimatedCost`. |
+| `ledgerLM.clients` | `{}` | Project folders and the client each belongs to. Set from the Clients tab. |
+| `ledgerLM.statement.markupPercent` | `0` | Percentage added to a client statement as a separate handling line. |
 | `ledgerLM.debugLogging` | `false` | Verbose output channel. |
 
 ## Docs

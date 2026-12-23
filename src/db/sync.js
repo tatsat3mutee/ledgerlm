@@ -17,12 +17,14 @@ const { getClaudePricing, getOpenAIPricing, pricingSignature } = require('../com
 const { costConfidence, CONFIDENCE_SQL } = require('../compute/confidence');
 const log = require('../utils/logger');
 
-const PARSER_VERSION = 10; // bump to force a full re-sync when parsing logic changes
+const PARSER_VERSION = 11; // bump to force a full re-sync when parsing logic changes
 const ALL_SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
 const COST_SIGNATURE_KEY = 'cost_signature';
 const MAX_REPORTED_FAILURES = 20;
 
 const emptyCauses = () => ({ model_switch: 0, system_prompt_change: 0, tools_changed: 0, eviction: 0 });
+
+const promptTokens = (c) => (c ? (c.inputFresh || 0) + (c.cacheRead || 0) + (c.cacheWrite || 0) : 0);
 
 /**
  * Analyze cache breaks across a session's calls (in order). A break = a call that had a
@@ -47,18 +49,22 @@ function analyzeCacheBreaks(calls) {
     let s = streams.get(key);
     if (!s) { s = { prev: null, prevHadCache: false }; streams.set(key, s); }
     const prev = s.prev;
-    const denom = (c.inputFresh || 0) + (c.cacheRead || 0);
+    // Claude Code reports a re-sent prompt as cache writes, Copilot as fresh input: count both.
+    const resent = (c.inputFresh || 0) + (c.cacheWrite || 0);
+    const denom = resent + (c.cacheRead || 0);
     const readRatio = denom > 0 ? (c.cacheRead || 0) / denom : 0;
     c.cacheBreak = false;
     c.cacheBreakCause = null;
-    if (s.prevHadCache && denom > 2000 && readRatio < 0.05) {
+    // Most of the previous prompt still came from cache: the call just added a lot of new text.
+    const keptPrefix = (c.cacheRead || 0) >= 0.5 * promptTokens(prev);
+    if (s.prevHadCache && !keptPrefix && denom > 2000 && readRatio < 0.05) {
       total++;
       let cause = 'eviction';
       if (prev && c.model !== prev.model) cause = 'model_switch';
       else if (prev && c.systemPromptFile && prev.systemPromptFile && c.systemPromptFile !== prev.systemPromptFile) cause = 'system_prompt_change';
       else if (prev && c.toolsFile && prev.toolsFile && c.toolsFile !== prev.toolsFile) cause = 'tools_changed';
       causes[cause]++;
-      const tokenImpact = c.inputFresh || 0;
+      const tokenImpact = resent;
       tokens += tokenImpact;
       tokenCauses[cause] += tokenImpact;
       c.cacheBreak = true;

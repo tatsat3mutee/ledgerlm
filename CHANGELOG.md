@@ -2,6 +2,22 @@
 
 All notable changes. Versions are `0.x` while in active development.
 
+## 0.11.0
+
+### Added
+- **Cost per client.** The new Clients tab links project folders to clients and shows what each client's work cost across Claude Code, Copilot, Codex, and OpenCode. Folders inside a project follow it. Links are saved in the `ledgerLM.clients` user setting.
+- **Client statements.** Save one client's usage as a printable page or CSV. It lists projects, tools, and amounts, never prompts or folder paths, and says which amounts are estimates. `ledgerLM.statement.markupPercent` adds a separate handling line.
+- **Savings report.** The new Savings tab puts a dollar figure on long sessions, returning after a break, switching models or tools mid-session, small jobs on a top-price model, and large instruction files. No token is counted twice, and savings never exceed what was spent.
+- **Handoff prompt.** Copies a prompt that asks your agent to summarize a long session, so you can continue in a new one.
+- **This month / Last month** time windows.
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and Mythos 5.2, and for GPT-6.3 Astra, 6.2 Sol, and 6.1 Terra.
+
+### Fixed
+- **Cache breaks in Claude Code were missed.** Claude Code records a re-sent prompt as cache writes, which were not checked. Break counts and token impact for Claude Code will go up. A call that kept its history and only added a lot of new text is no longer counted as a break.
+
+### Upgrade notes
+- The parser version is bumped, so existing logs are re-synced once.
+
 ## 0.10.1
 
 ### Fixed

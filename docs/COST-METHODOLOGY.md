@@ -89,3 +89,17 @@ Each table carries `_meta` provenance (`source` URL and `lastVerified` date). Wh
 - Credits/USD are only as complete as your logs: older Copilot sessions that predate `copilotUsageNanoAiu` show `—`/`≥`.
 - The Claude Code, Codex, and OpenCode figures are API-list-price, not your actual subscription cost; treat them as a relative signal, not a bill. Regional/data-residency uplifts, batch discounts, and fast-mode premiums are not modeled.
 - Cache-write pricing assumes the configured TTL uniformly; mixed-TTL sessions are approximated. (Claude Code only — Codex logs no cache writes, and OpenCode records its own cost.)
+
+## Savings
+
+Each saving is the call's cost minus the cost of the same call without the waste, both at list price, scaled to the cost recorded for that call. The rules never claim the same tokens twice, and calls with no reliable price are skipped.
+
+| Finding | What is counted |
+|---|---|
+| Long sessions | Earlier conversation above 100,000 tokens, at the cache-read price. |
+| Returning after a break | The previous prompt, sent again after 5 minutes or more idle: the price paid minus the cache-read price. |
+| Model or tool change mid-session | The same calculation, when the model, system prompt, or tools changed. |
+| Small jobs on a top-price model | Sessions of 5 calls or fewer and 1,500 output tokens or fewer, on a model at $4 or more per million input tokens, re-priced at Sonnet 5.6 or GPT-6.2 Sol. |
+| Large instruction files | The part of each file above 1,500 tokens, at the cache-read price. File size is estimated at 4 characters per token and uses the file as it is today. |
+
+A prompt that shrank by more than half was compacted or cleared on purpose, so it is not counted as waste. Sub-agent calls and Codex cache misses are not counted either. The cost of writing a handoff note, or of starting a new session, is not subtracted, so treat the total as an upper limit.

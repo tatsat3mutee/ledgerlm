@@ -57,4 +57,4 @@ function buildExport(db, opts = {}) {
   return { data: JSON.stringify(json, null, 2), mimeType: 'application/json', filename: `ledgerlm-${stamp}.json`, rows: rows.length };
 }
 
-module.exports = { buildExport, COLUMNS };
+module.exports = { buildExport, csvEscape, COLUMNS };

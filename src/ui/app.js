@@ -174,6 +174,11 @@
       const t = toDate.value ? Math.floor(new Date(toDate.value + 'T23:59:59').getTime() / 1000) : undefined;
       return { fromTs: f, toTs: t };
     }
+    if (v === 'month' || v === 'lastMonth') {
+      const now = new Date(), back = v === 'lastMonth' ? 1 : 0;
+      const start = (offset) => Math.floor(new Date(now.getFullYear(), now.getMonth() + offset, 1).getTime() / 1000);
+      return back ? { fromTs: start(-1), toTs: start(0) - 1 } : { fromTs: start(0) };
+    }
     const h = parseInt(v, 10);
     return h ? { fromTs: Math.floor(Date.now() / 1000) - h * 3600 } : {};
   }
@@ -229,6 +234,8 @@
     document.querySelectorAll('.tab-page').forEach((p) => {
       p.classList.toggle('hidden', p.id !== 'page-' + btn.dataset.tab);
     });
+    activeTab = btn.dataset.tab;
+    loadTab();
   });
 
   function sortBy(th) {
@@ -308,6 +315,7 @@
       safe('chart', () => renderChart(dash.daily || []));
       safe('sessions', () => renderSessions());
       safe('agents', () => renderAgents());
+      loadTab();
       expanded.forEach((id) => loadSessionModels(id));
     } catch (err) {
       if (seq !== dashSeq) return;
@@ -315,6 +323,146 @@
       console.error('[ledgerlm] refresh failed:', err);
     }
   }
+
+  // --- clients and savings: loaded only while their tab is open ---
+  let activeTab = 'overview';
+  let tabSeq = 0;
+  async function loadTab() {
+    const seq = ++tabSeq;
+    const [method, render] = activeTab === 'clients' ? ['getClients', renderClients]
+      : activeTab === 'savings' ? ['getSavings', renderSavings] : [];
+    if (!method) return;
+    try {
+      const data = await call(method, params());
+      if (seq === tabSeq) render(data);
+    } catch (err) {
+      if (seq === tabSeq) setStatus(`Could not load ${activeTab}: ${err.message}`, true);
+    }
+  }
+
+  const rowTokens = (r) => fmtTok((r.input_tokens || 0) + (r.cache_read_tokens || 0) + (r.cache_write_tokens || 0) + (r.output_tokens || 0));
+  const srcTags = (list) => list.map((s) => `<span class="src-tag ${srcAbbr(s)}">${SRC[s] || esc(s)}</span>`).join(' ');
+  const figures = (r) => `<td class="num">${r.sessions}</td><td class="num">${rowTokens(r)}</td><td class="num">${costCell(r)}</td>`;
+  const UNASSIGNED_ROWS = 50;
+
+  function renderClients(data) {
+    // A background sync can redraw this table while someone is typing: keep their text and focus.
+    const drafts = new Map([...document.querySelectorAll('#unassignedTable input')].map((i) => [i.dataset.ws, i.value]));
+    const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.ws : undefined;
+    const { clients, unassigned, names, markupPercent } = data;
+    $('clientsNote').textContent = clients.length
+      ? 'A statement lists projects, tools and amounts. It never includes prompts or folder paths.'
+        + (markupPercent > 0 ? ` It adds ${markupPercent}% handling as its own line.` : '')
+      : names.length ? 'None of your clients has usage in this time window.' : 'No clients yet. Give a project below a client name to start.';
+    document.querySelector('#clientsTable').classList.toggle('hidden', !clients.length);
+    document.querySelector('#clientsTable tbody').innerHTML = clients.map((c) => `<tr class="client-row">
+        <td><strong>${esc(c.client)}</strong></td>${figures(c)}
+        <td><button type="button" class="lnk" data-act="statement" data-format="html" data-client="${esc(c.client)}">Save to print</button>
+          <button type="button" class="lnk" data-act="statement" data-format="csv" data-client="${esc(c.client)}">Save CSV</button></td></tr>`
+      + c.folders.map((f) => `<tr class="folder-row"><td><span title="${esc(f.workspace || '')}">${esc(f.project)}</span> ${srcTags(f.sources)}</td>${figures(f)}
+        <td><button type="button" class="lnk" data-act="unassign" data-ws="${esc(f.workspace)}" aria-label="Remove ${esc(f.project)} from ${esc(c.client)}">Remove</button></td></tr>`).join('')).join('');
+    $('clientNames').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
+    $('unassignedPanel').classList.toggle('hidden', !unassigned.length);
+    document.querySelector('#unassignedTable tbody').innerHTML = unassigned.slice(0, UNASSIGNED_ROWS).map((f) => `<tr>
+        <td><span title="${esc(f.workspace || '')}">${esc(f.project)}</span> ${srcTags(f.sources)}</td>${figures(f)}
+        <td>${f.workspace ? `<input class="sel client-input" list="clientNames" maxlength="80" placeholder="Client name" aria-label="Client for ${esc(f.project)}" data-ws="${esc(f.workspace)}" />
+          <button type="button" class="btn" data-act="assign">Assign</button>` : '<span class="muted">No folder was recorded</span>'}</td></tr>`).join('')
+      + (unassigned.length > UNASSIGNED_ROWS ? `<tr><td colspan="5" class="muted">Showing the ${UNASSIGNED_ROWS} most expensive of ${unassigned.length} projects.</td></tr>` : '');
+    document.querySelectorAll('#unassignedTable input').forEach((i) => {
+      if (drafts.get(i.dataset.ws)) i.value = drafts.get(i.dataset.ws);
+      if (focused && i.dataset.ws === focused) i.focus();
+    });
+  }
+
+  async function setClient(workspace, client) {
+    try { await call('setClient', { workspace, client }); setStatus(''); }
+    catch (err) { setStatus('Could not save the client: ' + err.message, true); return; }
+    loadTab();
+  }
+  function assignFrom(input) {
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    input.value = '';
+    setClient(input.dataset.ws, name);
+  }
+  $('page-clients').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'assign') assignFrom(b.parentElement.querySelector('input'));
+    else if (b.dataset.act === 'unassign') setClient(b.dataset.ws, '');
+    else if (b.dataset.act === 'statement') {
+      call('exportStatement', Object.assign(params(), { client: b.dataset.client, format: b.dataset.format }), 0)
+        .catch((err) => setStatus('Could not save the statement: ' + err.message, true));
+    }
+  });
+  $('page-clients').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('input.client-input')) assignFrom(e.target);
+  });
+
+  const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+  const COPY_HANDOFF = '<button type="button" class="btn" data-act="handoff">Copy handoff prompt</button>';
+  const FINDINGS = {
+    context: {
+      title: 'Long sessions carry too much history',
+      text: (f, d) => `${plural(f.calls, 'call')} each re-read more than ${d.limits.context.toLocaleString()} tokens of earlier conversation. Ask the agent for a short handoff note, then continue in a new session.`,
+      action: COPY_HANDOFF,
+    },
+    idle: {
+      title: 'Coming back to a session after a break',
+      text: (f) => `${plural(f.calls, 'time')}, the history had dropped out of the cache and you paid full price to send it again. Before a long break, get a handoff note and start fresh when you return.`,
+      action: COPY_HANDOFF,
+    },
+    model_switch: {
+      title: 'Switching models in the middle of a session',
+      text: (f) => `${plural(f.calls, 'switch')}`.replace('switchs', 'switches') + ' re-sent the whole history, because each model has its own cache. Pick the model first, or start a new session for the other one.',
+    },
+    setup_change: {
+      title: 'Tools or instructions changed in the middle of a session',
+      text: (f) => `${plural(f.calls, 'change')} made the whole history be sent again. Turn tools on or off before you start.`,
+    },
+    light: {
+      title: 'Small jobs on your most expensive model',
+      text: (f) => `${plural(f.sessionCount, 'short session')} used a top-price model for a small answer. This is the difference from a mid-price model. Check that its answers are good enough for you.`,
+    },
+    files: {
+      title: 'Large instruction files',
+      text: (f, d) => `${plural(f.fileCount, 'file')} ${f.fileCount === 1 ? 'is' : 'are'} over ${d.limits.file.toLocaleString()} tokens and sent with every request. This is what trimming to that size would save. Start with the largest sections below.`,
+    },
+  };
+
+  function renderSavings(d) {
+    const pct = d.spend > 0 ? Math.round((d.total / d.spend) * 100) : 0;
+    $('saveTotal').textContent = d.total > 0 ? `Up to ${fmtUSD(d.total)}` : 'Nothing to fix here';
+    $('saveNote').textContent = d.total > 0 ? `That is ${pct < 1 ? 'under 1' : pct}% of the ${fmtUSD(d.spend)} in this time window. It is an estimate, and no token is counted twice.`
+      : d.spend > 0 ? 'No avoidable spend found in this time window.'
+        : showEstimates ? 'No priced usage in this time window.' : 'Only metered Copilot usage is counted, because cost estimates are turned off.';
+    $('findings').innerHTML = d.findings.filter((f) => FINDINGS[f.id]).map((f) => {
+      const t = FINDINGS[f.id];
+      const top = f.sessions.map((s) => `<li>${esc(cleanTitle(s.title))} <span class="muted">${esc(s.project)}, ${fmtUSD(s.usd)}</span></li>`).join('');
+      return `<div class="finding"><div class="finding-usd num">${fmtUSD(f.usd)}</div><div class="finding-body"><h3>${t.title}</h3><p>${t.text(f, d)}</p>
+        ${top ? `<details><summary>Most expensive sessions</summary><ul>${top}</ul></details>` : ''}${t.action || ''}</div></div>`;
+    }).join('');
+    $('filesPanel').classList.toggle('hidden', !d.files.length);
+    document.querySelector('#filesTable tbody').innerHTML = d.files.map((f) => `<tr>
+      <td><button type="button" class="lnk" data-act="openFile" data-path="${esc(f.path)}" title="${esc(f.path)}">${esc(f.name)}</button> <span class="muted">${esc(f.project)}</span>
+        ${f.repeatedLines ? `<div class="muted">${plural(f.repeatedLines, 'repeated line')}</div>` : ''}</td>
+      <td class="num">${fmtTok(f.tokens)}</td><td class="num">${f.calls.toLocaleString()}</td><td class="num">≈${fmtUSD(f.cost)}</td>
+      <td class="sections">${f.sections.map((s) => `<button type="button" class="lnk" data-act="openFile" data-path="${esc(f.path)}" data-line="${s.line}">${esc(s.title)}</button> <span class="muted">${fmtTok(s.tokens)}</span>`).join('<br>')}</td></tr>`).join('');
+  }
+  $('page-savings').addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    if (b.dataset.act === 'openFile') {
+      call('openInstructionFile', { path: b.dataset.path, line: Number(b.dataset.line) || 1 }, 0)
+        .catch((err) => setStatus('Could not open the file: ' + err.message, true));
+    } else if (b.dataset.act === 'handoff') {
+      call('copyHandoffPrompt').then(() => {
+        const label = b.textContent;
+        b.textContent = 'Copied. Paste it into the long session';
+        setTimeout(() => { b.textContent = label; }, 3000);
+      }).catch((err) => setStatus('Could not copy: ' + err.message, true));
+    }
+  });
 
   function totalsForView(totals) { return totals.filter((t) => !currentSource || t.source === currentSource); }
 

@@ -2,7 +2,7 @@
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
   "description": "Local token usage and cache analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode. No cloud sync, no telemetry, and no outbound requests.",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -159,6 +159,23 @@
           "type": "number",
           "default": 0,
           "description": "Weekly spend threshold in USD (same basis as the daily threshold). 0 disables the alert."
+        },
+        "ledgerLM.clients": {
+          "type": "object",
+          "scope": "application",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "markdownDescription": "Project folders and the client each belongs to, for example `{ \"/work/acme-api\": \"Acme\" }`. Folders inside a listed folder belong to the same client. You can also set these in the dashboard's Clients tab."
+        },
+        "ledgerLM.statement.markupPercent": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "Percentage added to a client's AI usage statement as a separate handling line. 0 adds nothing."
         },
         "ledgerLM.debugLogging": {
           "type": "boolean",

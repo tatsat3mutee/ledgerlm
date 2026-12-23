@@ -51,12 +51,12 @@ const CALL_AGG = `
   COALESCE(SUM(c.cost_status = 'estimate'),0) AS estimate_calls,
   COALESCE(SUM(c.cost_status = 'unpriced'),0) AS unpriced_calls,
   COALESCE(SUM(c.cache_break),0) AS cache_breaks,
-  COALESCE(SUM(CASE WHEN c.cache_break = 1 THEN c.input_tokens ELSE 0 END),0) AS cache_break_tokens,
+  COALESCE(SUM(CASE WHEN c.cache_break = 1 THEN c.input_tokens + c.cache_write_tokens ELSE 0 END),0) AS cache_break_tokens,
   COALESCE(MAX(c.is_subagent),0) AS has_subagent,
   MIN(c.ts) AS first_ts,
   MAX(c.ts) AS last_ts,
   ${CAUSES.map((k) => `COALESCE(SUM(c.cache_break_cause = '${k}'),0) AS brk_${k},
-  COALESCE(SUM(CASE WHEN c.cache_break_cause = '${k}' THEN c.input_tokens ELSE 0 END),0) AS brk_tok_${k}`).join(',\n  ')}`;
+  COALESCE(SUM(CASE WHEN c.cache_break_cause = '${k}' THEN c.input_tokens + c.cache_write_tokens ELSE 0 END),0) AS brk_tok_${k}`).join(',\n  ')}`;
 
 /** Derive confidence/estimate/unknown flags and cause breakdowns for an aggregated row. */
 function finishRow(row) {
@@ -229,6 +229,17 @@ function getExportRows(db, opts = {}) {
   return getSessions(db, { ...opts, sort: 'when', dir: 'asc', limit: null });
 }
 
+/** Usage per project folder and tool (window-aware). A session belongs to exactly one folder. */
+function getWorkspaceBreakdown(db, opts = {}) {
+  const { conds, params } = windowConds('c', opts);
+  return db.query(`
+    SELECT s.workspace, c.source, COUNT(DISTINCT c.session_id) AS sessions, ${CALL_AGG}
+    FROM llm_calls c JOIN sessions s ON s.session_id = c.session_id ${whereOf(conds)}
+    GROUP BY s.workspace, c.source
+    ORDER BY SUM(c.cost_usd) DESC
+  `, bindOf(params)).map(finishRow);
+}
+
 /** Agent/tool/skill/hook usage from individual invocations inside the window. */
 function getToolUsage(db, opts = {}) {
   const { conds, params } = windowConds('t', opts);
@@ -249,5 +260,5 @@ function getToolUsage(db, opts = {}) {
 module.exports = {
   getTotals, getSessions, countSessions, getDailySeries, getModelBreakdown,
   getSessionModels, getLatestSession, getCacheStats, getExportRows, getToolUsage,
-  normalizeFilter, SOURCES,
+  getWorkspaceBreakdown, windowConds, normalizeFilter, SOURCES,
 };
