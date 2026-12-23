@@ -29,6 +29,7 @@ function normalizeTableOverrides(section) {
  *     "aliases": { ... }
  *   }
  * Cached by file path + mtime + size; invalid/missing files degrade safely to bundled tables.
+ * `claude` and `openai` in the result are the bundled tables with the overrides applied.
  */
 function loadPricingOverrides(overridePath) {
   const filePath = typeof overridePath === 'string' ? overridePath.trim() : '';
@@ -53,14 +54,14 @@ function loadPricingOverrides(overridePath) {
     const openai = normalizeTableOverrides(parsed.openai);
     const data = {
       hash: crypto.createHash('sha1').update(raw).digest('hex'),
-      claude: {
+      claude: mergeTable(claudeTable, {
         models: { ...shared.models, ...claude.models },
         aliases: { ...shared.aliases, ...claude.aliases },
-      },
-      openai: {
+      }),
+      openai: mergeTable(openaiTable, {
         models: { ...shared.models, ...openai.models },
         aliases: { ...shared.aliases, ...openai.aliases },
-      },
+      }),
     };
     _overrideCache = { path: filePath, sig, data };
     return data;
@@ -76,12 +77,14 @@ function isValidRate(rec) {
 }
 
 function mergeTable(base, override) {
-  if (!override) return base;
   const models = { ...base.models };
   for (const [k, v] of Object.entries(override.models)) {
     const key = String(k).trim().toLowerCase();
     if (!key || !isValidRate(v)) continue;
-    models[key] = { ...(models[key] || {}), ...v };
+    // The listed long-prompt rates belong to the listed price, so a new price replaces them too.
+    const listed = { ...models[key] };
+    delete listed.longContext;
+    models[key] = { ...listed, ...v };
   }
   const aliases = { ...(base.aliases || {}) };
   for (const [k, v] of Object.entries(override.aliases)) {
@@ -122,7 +125,7 @@ function normalizeClaudeId(modelId) {
 function getClaudePricing(modelId, opts = {}) {
   if (!modelId) return null;
   const ov = opts && opts.pricingOverridePath ? loadPricingOverrides(opts.pricingOverridePath) : null;
-  const table = ov ? mergeTable(claudeTable, ov.claude) : claudeTable;
+  const table = ov ? ov.claude : claudeTable;
   const raw = String(modelId).trim().toLowerCase();
   return lookup(table, [raw, normalizeClaudeId(modelId)]);
 }
@@ -135,7 +138,7 @@ function getClaudePricing(modelId, opts = {}) {
 function getOpenAIPricing(modelId, opts = {}) {
   if (!modelId) return null;
   const ov = opts && opts.pricingOverridePath ? loadPricingOverrides(opts.pricingOverridePath) : null;
-  const table = ov ? mergeTable(openaiTable, ov.openai) : openaiTable;
+  const table = ov ? ov.openai : openaiTable;
   const raw = String(modelId).trim().toLowerCase();
   const id = raw.replace(/^.*\//, '');
   return lookup(table, [raw, id, id.replace(/-\d{4}-\d{2}-\d{2}$/, '')]);

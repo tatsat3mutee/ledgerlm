@@ -22,7 +22,7 @@ describe('claudeCode.parse', () => {
     expect(opus.inputFresh).toBe(10);
     expect(opus.cacheRead).toBe(100);
     expect(opus.cacheWrite).toBe(50);
-    expect(opus.output).toBe(45);
+    expect(opus.output).toBe(45); // the count grows while a reply streams: the last line is final
   });
 
   it('flags sub-agent calls', () => {

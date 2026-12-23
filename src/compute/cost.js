@@ -30,13 +30,22 @@ function computeCallCost(call, pricing, opts = {}) {
     : rates.cacheWrite != null ? rates.cacheWrite
     : inputRate * (oneHour ? 2 : 1.25);
 
+  // When the log says how long each cache write lasts, that beats the setting.
+  const write = call.cacheWrite || 0;
+  let writeCost = write * writeRate;
+  if (call.cacheWrite1h != null) {
+    const long = Math.min(write, call.cacheWrite1h);
+    const rate = (tier, factor) => (rates[tier] != null ? rates[tier] : rates.cacheWrite != null ? rates.cacheWrite : inputRate * factor);
+    writeCost = long * rate('cacheWrite1h', 2) + (write - long) * rate('cacheWrite5m', 1.25);
+  }
+
   const cost =
     (call.inputFresh || 0) * inputRate +
     (call.cacheRead || 0) * readRate +
-    (call.cacheWrite || 0) * writeRate +
+    writeCost +
     (call.output || 0) * outputRate;
 
-  return cost / 1e6;
+  return (cost / 1e6) * (call.fast && pricing.fastMultiplier ? pricing.fastMultiplier : 1);
 }
 
 module.exports = { computeCallCost };

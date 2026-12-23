@@ -1,20 +1,53 @@
 # Changelog
 
-All notable changes. Versions are `0.x` while in active development.
+All notable changes.
 
-## Unreleased
+## 1.1.0
+
+This release brings together 1.0.0 and a separate line of work on privacy, pricing and automatic checks.
 
 ### Added
-- **Redesigned dashboard UI.** Balanced 4-column KPI hero strip with radial cache-hit SVG gauge, interactive click-to-filter source strip, smart optimization insights pills, SVG source-mix donut chart, dual-axis interactive daily usage canvas chart with hover tooltips, inline share/volume bars on Models & Tools tables, error-rate pills, tab count badges, privacy mode badge, copyable session IDs, keyboard shortcuts (`1`–`4` tabs, `/` search, `r` sync), and improved light/dark theme contrast.
-- **Enterprise privacy mode (`ledgerLM.privacyMode`).** Set to `"redacted"` to strip raw prompt titles and hash workspace paths to opaque `ws-<hash>` tags across both SQLite and CSV/JSON exports.
-- **Offline pricing overrides (`ledgerLM.pricingOverridePath`).** Load custom model rates or negotiated enterprise pricing from a local JSON file (zero network calls) with automatic cost recalculation when modified; see `docs/pricing-override.example.json`.
-- **CI & governance docs.** Added `.github/workflows/ci.yml` (Node 20/22 lint, tests, VSIX packaging), `SECURITY.md`, and `CONTRIBUTING.md`.
+- **Privacy mode** (`ledgerLM.privacyMode`). Leaves out session titles, which come from your prompts, and replaces project folders with codes such as `ws-1a2b3c4d`, in the dashboard, exports, client statements and the database. Projects linked to a client keep their client. Folders that only inherited a client from a parent folder need linking again.
+- **Your own prices** (`ledgerLM.pricingOverridePath`). Point it at a JSON file with negotiated rates or models LedgerLM does not know. It applies to Claude Code, Codex, OpenCode's estimates, and the Savings tab. See `docs/pricing-override.example.json`. A price you set also replaces the listed long-prompt price of that model, unless you give one.
+- Keyboard shortcuts: `1` to `6` for the tabs, `/` to filter sessions, `r` to sync.
+- Click a tool above the chart to see only that tool. Copy a session's ID from its details. Tool errors show as a share of calls.
+- **New colours.** Gold from the logo marks money spent, green marks money you could save, and each tool has its own colour. All were checked for colour blindness and contrast in dark and light themes, and high-contrast themes keep their own.
+- Every change to `main` is now linted, tested and packaged on GitHub. Added `SECURITY.md` and `CONTRIBUTING.md`.
 
 ### Fixed
-- **Claude Code streaming dedupe.** Merge repeated assistant chunks sharing `message.id` using per-field `Math.max` so final `output_tokens` are preserved without double-counting calls or losing cache counts.
-- **Codex CLI dedupe.** Skip repeated `token_count` events carrying identical `total_token_usage` snapshots.
-- **Removed-source cleanup.** Prune orphaned sessions belonging to removed legacy adapters (e.g., `geminiCli`).
-- **Export & packaging polish.** Command Palette export now respects the active dashboard filter; `esc()` also escapes single quotes; `build:vsix` auto-creates `dist/`; `.github/**` is excluded from `.vsix` packages.
+- Turning on privacy mode rebuilds the database file, so removed titles cannot be read back from it.
+- Input and cache counts that grow while Claude Code streams a reply are kept at their final value, like output.
+- Changed prices now also update OpenCode's estimates.
+- Sessions from tools LedgerLM no longer supports, such as Gemini CLI, are removed.
+- The export command uses the period and tool shown in the dashboard.
+
+## 1.0.0
+
+### Fixed - numbers that were wrong
+- **Claude Code output was undercounted.** A reply is logged several times while it streams, with a growing output count. LedgerLM kept the first count; it now keeps the last.
+- **Codex was overcounted.** Codex repeats usage records, and copies a session's history when it is forked or spawns a sub-agent. Both are now counted once.
+- **OpenCode was missing.** OpenCode has kept its data in a SQLite database since version 1.2. LedgerLM now reads it, along with the older JSON files.
+- **Copilot sub-agents were missing.** They have their own log files. Chats started without an open folder are now read too.
+- **Resumed Claude Code sessions were counted twice.** A resumed session starts with a copy of the original.
+- **One-hour cache writes** are priced at the one-hour rate when the log records it, and fast mode at its own price.
+- **Cache breaks in Claude Code were missed**, because it records a re-sent prompt as cache writes.
+- OpenCode records $0 when a subscription pays. Those calls are now estimated, like Claude Code and Codex.
+
+### Added
+- **Clients:** link projects to clients, see what each one cost, and save a statement to print or as a CSV. Charge at API prices, or as a share of your monthly plans.
+- **Savings:** a dollar figure for each kind of waste, and a prompt that asks your agent for a handoff note so you can continue in a fresh session.
+- **Copilot CLI** sessions, and archived or compressed Codex sessions.
+- A forecast for the month, and a comparison with the period before.
+- The sidebar shows this month, today, and your top projects.
+- **Connected tools** shows what was found for each tool, and how to turn on Copilot's logs.
+- Prices for Claude Opus 5.6, Sonnet 5.6, Fable 5.2, and Mythos 5.2, and GPT-6.3 Astra, 6.2 Sol, and 6.1 Terra.
+
+### Changed
+- **New dashboard.** It opens on this month's spend instead of all-time tokens. The daily chart has one scale and shows cost or tokens, not both on two hidden scales.
+- Much faster on long histories.
+
+### Upgrade notes
+- Logs are read again once after updating. Expect your numbers to change: the old ones were wrong.
 
 ## 0.10.1
 

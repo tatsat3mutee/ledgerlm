@@ -1,8 +1,8 @@
 {
   "name": "ledgerlm",
   "displayName": "LedgerLM - AI Usage & Cost",
-  "description": "Local token usage and cache analytics for Claude Code, GitHub Copilot, Codex CLI, and OpenCode. No cloud sync, no telemetry, and no outbound requests.",
-  "version": "0.10.1",
+  "description": "See what Claude Code, GitHub Copilot, Codex CLI and OpenCode cost you, per project and per client, and what to cut. Reads local logs. Nothing leaves your computer.",
+  "version": "1.1.0",
   "publisher": "TatsatP",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -143,7 +143,7 @@
             "1h"
           ],
           "default": "5m",
-          "description": "Cache-write pricing tier for Claude Code USD estimates (5-minute or 1-hour cache-write rate from the bundled price table). Changing it recalculates stored estimates."
+          "description": "Cache-write price used for Claude Code estimates when a log does not say how long the cache was kept. Newer logs record it, and then this setting is not used."
         },
         "ledgerLM.showEstimatedCost": {
           "type": "boolean",
@@ -152,17 +152,19 @@
         },
         "ledgerLM.privacyMode": {
           "type": "string",
+          "scope": "application",
           "enum": [
             "off",
             "redacted"
           ],
           "default": "off",
-          "description": "Controls prompt and path retention. When set to \"redacted\", raw prompt titles are stripped and workspace paths are hashed to opaque IDs (ws-<hash>) in both the local database and exports."
+          "description": "Set to \"redacted\" to leave out session titles, which come from your prompts, and to replace project folders with codes such as ws-1a2b3c4d. This applies to the dashboard, exports, client statements and the local database. The database still notes where each log file is, so that you can open it."
         },
         "ledgerLM.pricingOverridePath": {
           "type": "string",
+          "scope": "application",
           "default": "",
-          "description": "Optional path to a local JSON file containing custom model pricing overrides or enterprise negotiated rates (offline only; no network requests are made)."
+          "description": "Path to a JSON file on this computer with your own model prices, for example negotiated rates. See docs/pricing-override.example.json. Changes apply at the next sync."
         },
         "ledgerLM.budget.dailyUSD": {
           "type": "number",
@@ -173,6 +175,62 @@
           "type": "number",
           "default": 0,
           "description": "Weekly spend threshold in USD (same basis as the daily threshold). 0 disables the alert."
+        },
+        "ledgerLM.clients": {
+          "type": "object",
+          "scope": "application",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "markdownDescription": "Project folders and the client each belongs to, for example `{ \"/work/acme-api\": \"Acme\" }`. Folders inside a listed folder belong to the same client. You can also set these in the dashboard's Clients tab."
+        },
+        "ledgerLM.plans": {
+          "type": "object",
+          "scope": "application",
+          "properties": {
+            "claudeCode": {
+              "type": "number",
+              "minimum": 0
+            },
+            "copilot": {
+              "type": "number",
+              "minimum": 0
+            },
+            "codex": {
+              "type": "number",
+              "minimum": 0
+            },
+            "opencode": {
+              "type": "number",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "default": {},
+          "description": "What you pay each month for each tool, in US dollars. Used to charge clients a share of your subscriptions. You can also set these in the dashboard's Clients tab."
+        },
+        "ledgerLM.statement.basis": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "api",
+            "plan"
+          ],
+          "enumDescriptions": [
+            "What the tokens would cost at public API prices.",
+            "Each client's share of the monthly prices in ledgerLM.plans."
+          ],
+          "default": "api",
+          "description": "How client statements are charged."
+        },
+        "ledgerLM.statement.markupPercent": {
+          "type": "number",
+          "scope": "application",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "Percentage added to a client's AI usage statement as a separate handling line. 0 adds nothing."
         },
         "ledgerLM.debugLogging": {
           "type": "boolean",

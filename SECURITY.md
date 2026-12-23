@@ -8,7 +8,7 @@ LedgerLM is designed for security-conscious and regulated enterprise environment
 - **Read-only source access.** AI tool logs are opened read-only and never modified or deleted.
 - **Strict webview isolation.** Dashboard HTML runs under a restrictive Content Security Policy (`default-src 'none'`), escapes log-derived strings before rendering, and only allows opening log files recorded directly in LedgerLM's own database.
 - **Safe exports.** CSV exports neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, tab, CR).
-- **Optional privacy/redaction mode.** Set `ledgerLM.privacyMode` to `"redacted"` to strip raw prompt titles and replace local workspace paths with deterministic SHA-256 project tags (`ws-<hash>`) in both the local SQLite database and CSV/JSON exports.
+- **Optional privacy mode.** Set `ledgerLM.privacyMode` to `"redacted"` to leave out session titles and replace project folders with codes (`ws-<hash>`) in the dashboard, exports, client statements and the local database. The database still stores where each log file is, so that you can open it, and that path can include a folder name. A code is a short hash of the folder path, so someone who can guess the path can check their guess.
 - **Offline pricing overrides.** `ledgerLM.pricingOverridePath` reads strictly from a local JSON file on disk—never from remote URLs.
 
 ## Reporting a Vulnerability
