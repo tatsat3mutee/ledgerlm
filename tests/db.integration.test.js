@@ -324,6 +324,18 @@ describe('enterprise readiness (privacy, overrides, pruning)', () => {
     db.close();
   });
 
+  it('sorts by the cache percentage the dashboard shows, which counts cache writes', async () => {
+    const db = await openDb();
+    const add = (id, input, read, write) => {
+      db.run("INSERT INTO sessions (session_id, source) VALUES ($i, 'claudeCode')", { $i: id });
+      db.run("INSERT INTO llm_calls (session_id, source, ts, input_tokens, cache_read_tokens, cache_write_tokens) VALUES ($i, 'claudeCode', 1, $a, $b, $c)", { $i: id, $a: input, $b: read, $c: write });
+    };
+    add('one-percent', 0, 10, 990);
+    add('ninety-percent', 100, 900, 0);
+    expect(queries.getSessions(db, { sort: 'cache', dir: 'desc' }).map((s) => s.session_id)).toEqual(['ninety-percent', 'one-percent']);
+    db.close();
+  });
+
   it('prunes sessions belonging to removed legacy sources', async () => {
     const db = await openDb();
     await fullSync(db, config);

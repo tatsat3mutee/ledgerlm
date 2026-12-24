@@ -72,13 +72,15 @@ const zero = () => Object.fromEntries(SUM_KEYS.map((k) => [k, 0]));
 function add(into, row) { for (const k of SUM_KEYS) into[k] += row[k] || 0; return into; }
 
 /**
- * Usage grouped by client, plus the folders that have no client yet.
+ * Usage grouped by client, plus the folders that have no client yet. With `billing` (the
+ * statement options), each client also gets `charge`: the total its statement will show.
  * @returns {{clients:Array, unassigned:Array, names:string[]}}
  */
-function getClientReport(db, map, opts = {}) {
+function getClientReport(db, map, opts = {}, billing = null) {
   const byClient = new Map();
   const unassigned = new Map();
-  for (const row of getWorkspaceBreakdown(db, opts)) {
+  const usage = getWorkspaceBreakdown(db, opts);
+  for (const row of usage) {
     const client = resolveClient(row.workspace, map);
     let folders = unassigned;
     if (client) {
@@ -92,8 +94,9 @@ function getClientReport(db, map, opts = {}) {
     if (!f.sources.includes(row.source)) f.sources.push(row.source);
   }
   const byCost = (a, b) => b.cost_usd - a.cost_usd || b.calls - a.calls;
+  const chargeOf = (client) => (billing ? { charge: getStatement(db, map, { ...opts, ...billing, client }, usage).total / 100 } : {});
   return {
-    clients: [...byClient.values()].map((c) => ({ ...c, folders: [...c.folders.values()].sort(byCost) })).sort(byCost),
+    clients: [...byClient.values()].map((c) => ({ ...c, ...chargeOf(c.client), folders: [...c.folders.values()].sort(byCost) })).sort(byCost),
     unassigned: [...unassigned.values()].sort(byCost),
     names: [...new Set(entriesOf(map).map((e) => e.name).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
   };
@@ -126,19 +129,26 @@ const cents = (usd) => Math.round((usd || 0) * 100);
  * sum of those lines, so what the client adds up matches what is printed.
  *
  * With `basis: 'plan'`, a tool that has a monthly plan price is charged as this client's share
- * of that price: plan cost for the period x client's usage / all usage of the tool.
+ * of that price: plan cost for the period x client's usage / all usage of the tool. Without a
+ * start date a plan's period starts when anyone first used its tool, so it is the same for every
+ * client and their shares add up to the plan.
+ * @param {Array} [all] everyone's usage for the filter, when the caller already has it
  */
-function getStatement(db, map, { client, markupPercent = 0, includeEstimates = true, basis = 'api', plans, ...filter }) {
-  const all = getWorkspaceBreakdown(db, filter);
+function getStatement(db, map, { client, markupPercent = 0, includeEstimates = true, basis = 'api', plans, ...filter }, all = getWorkspaceBreakdown(db, filter)) {
   const rows = all.filter((r) => resolveClient(r.workspace, map) === client);
   if (!rows.length) throw new Error(`No usage for ${client} in this period.`);
-  const firstTs = filter.fromTs ?? Math.min(...rows.map((r) => r.first_ts).filter(Number.isFinite));
+  const firstUse = (list) => Math.min(...list.map((r) => r.first_ts).filter(Number.isFinite));
+  let firstTs = filter.fromTs ?? firstUse(rows);
   const lastTs = Math.min(filter.toTs ?? Infinity, Math.floor(Date.now() / 1000));
   const share = new Map(); // tool -> plan dollars per dollar of usage
-  if (basis === 'plan' && Number.isFinite(firstTs)) {
+  if (basis === 'plan') {
     for (const [source, monthly] of Object.entries(plansFor(plans))) {
-      const used = all.reduce((a, r) => a + (r.source === source ? r.cost_usd : 0), 0);
-      if (used > 0) share.set(source, planCost(monthly, firstTs, lastTs) / used);
+      const ofTool = all.filter((r) => r.source === source);
+      const used = ofTool.reduce((a, r) => a + r.cost_usd, 0);
+      const start = filter.fromTs ?? firstUse(ofTool);
+      if (!(used > 0) || !Number.isFinite(start)) continue;
+      share.set(source, planCost(monthly, start, lastTs) / used);
+      if (rows.some((r) => r.source === source)) firstTs = Math.min(firstTs, start);
     }
   }
   const lines = new Map();

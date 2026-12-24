@@ -7,11 +7,10 @@
  */
 
 const fs = require('fs');
-const path = require('path');
-const { getWorkspaceStoragePaths } = require('../sources/copilot/paths');
+const { getWorkspaceStoragePaths, getGlobalStoragePaths } = require('../sources/copilot/paths');
 const { copilotHome } = require('../sources/copilot/cli');
 const { getClaudeProjectsDir } = require('../sources/claudeCode/paths');
-const { getCodexSessionsDir } = require('../sources/codex/paths');
+const { getCodexRoots } = require('../sources/codex/paths');
 const { getOpencodeDataDir } = require('../sources/opencode/paths');
 const log = require('../utils/logger');
 
@@ -31,11 +30,7 @@ class Watcher {
     const roots = [];
     const jsonl = /\.jsonl$/;
     if (sources.includes('copilot')) {
-      for (const r of getWorkspaceStoragePaths()) {
-        roots.push({ root: r, match: jsonl });
-        const loose = path.join(path.dirname(r), 'globalStorage', 'github.copilot-chat');
-        if (fs.existsSync(loose)) roots.push({ root: loose, match: jsonl });
-      }
+      for (const r of [...getWorkspaceStoragePaths(), ...getGlobalStoragePaths()]) roots.push({ root: r, match: jsonl });
       if (fs.existsSync(copilotHome())) roots.push({ root: copilotHome(), match: /(events\.jsonl|session-store\.db(-wal)?)$/ });
     }
     if (sources.includes('claudeCode')) {
@@ -43,8 +38,7 @@ class Watcher {
       if (cc) roots.push({ root: cc, match: jsonl });
     }
     if (sources.includes('codex')) {
-      const cx = getCodexSessionsDir(config.codexHome);
-      if (cx) roots.push({ root: cx, match: /rollout-.*\.jsonl$/ });
+      for (const r of getCodexRoots(config.codexHome)) roots.push({ root: r, match: /rollout-.*\.jsonl(\.zst)?$/ });
     }
     if (sources.includes('opencode')) {
       const oc = getOpencodeDataDir(config.opencodeHome);

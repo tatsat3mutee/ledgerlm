@@ -136,7 +136,7 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
 
     // One response is split across several lines sharing message.id, each carrying some
     // content blocks: record tool_use from every line, but usage only once.
-    recordToolUse(msg.content, tsSec, result.toolEvents, toolUses, repeated);
+    recordToolUse(msg.content, tsSec, id, result.toolEvents, toolUses, repeated);
 
     const u = msg.usage;
     const written = outputChars(msg.content);
@@ -188,7 +188,7 @@ function parseFile(filePath, isSubagentFile, result, models, seen, toolUses) {
  * (blocks without an id are only counted from the first line of a message).
  * Task -> subagent (named by input.subagent_type), Skill -> skill, everything else -> tool.
  */
-function recordToolUse(content, tsSec, events, toolUses, repeatedMessage) {
+function recordToolUse(content, tsSec, messageId, events, toolUses, repeatedMessage) {
   if (!Array.isArray(content)) return;
   for (const block of content) {
     if (!block || block.type !== 'tool_use' || !block.name) continue;
@@ -202,7 +202,7 @@ function recordToolUse(content, tsSec, events, toolUses, repeatedMessage) {
       kind = 'skill';
       name = (block.input && (block.input.command || block.input.skill)) || 'Skill';
     }
-    const event = { kind, name: String(name), ts: tsSec, isError: false, durMs: null };
+    const event = { kind, name: String(name), ts: tsSec, isError: false, durMs: null, messageId: messageId || null };
     events.push(event);
     if (block.id) toolUses.set(block.id, event);
   }
@@ -246,7 +246,8 @@ function extractUserText(content) {
  * reflects what the user actually typed.
  */
 function cleanPrompt(text) {
-  const t = (text || '').trim();
+  // Claude Code marks pasted text with <pasted_content id="…"> tags; the text itself is the user's.
+  const t = (text || '').replace(/<\/?pasted_content\b[^>]*>/gi, '').trim();
   if (!t) return null;
   if (/^<(local-command|command-|ide_|system-reminder|user-prompt-submit|caveat)/i.test(t)) return null;
   return t.slice(0, 200);

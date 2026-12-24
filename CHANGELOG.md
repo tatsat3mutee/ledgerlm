@@ -21,6 +21,18 @@ This release brings together 1.0.0 and a separate line of work on privacy, prici
 - Changed prices now also update OpenCode's estimates.
 - Sessions from tools LedgerLM no longer supports, such as Gemini CLI, are removed.
 - The export command uses the period and tool shown in the dashboard.
+- **Updating no longer counts some usage twice.** This affected copied Claude Code sessions, forked Codex sessions, and Codex sessions that were archived or compressed since the last sync.
+- **"Share of my plans" adds up for All time.** A plan is now charged from the first time anyone used its tool, for every client alike, so together their shares equal the plan.
+- The comparison with the period before looks only at the tool you chose.
+- A GPT model priced in the shared `models` block of your price file keeps its listed cache price in OpenCode and Savings. A model you price at 0 shows as free, not as "No price".
+- Tools, skills and sub-agents are counted once when a Claude Code session is resumed.
+- **Clients:** every project can be linked, not only the 50 most expensive. The tab also loads faster with many clients.
+- One OpenCode database that cannot be read no longer hides the others. LedgerLM reports it and keeps the numbers it had. The same applies to a database that is busy during a sync. It also closes a database it could not read, so on Windows the other tool can still replace its own file.
+- Renaming or moving an OpenCode session shows up here.
+- Archived Codex sessions are read when there is no `sessions` folder. Compressed ones that cannot be opened are reported instead of skipped silently.
+- Copilot chats are found even if VS Code never had a folder open.
+- Sorting sessions by cache follows the percentage shown.
+- Session titles no longer show the `<pasted_content>` tags that Claude Code puts around pasted text.
 
 ## 1.0.0
 

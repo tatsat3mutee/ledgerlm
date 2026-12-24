@@ -14,20 +14,19 @@
 
 const fs = require('fs');
 const path = require('path');
-const { getWorkspaceStoragePaths, decodeWorkspacePath } = require('./paths');
+const { getWorkspaceStoragePaths, getGlobalStoragePaths, decodeWorkspacePath } = require('./paths');
 const cli = require('./cli');
 const { aggregateToolEvents } = require('../toolEvents');
 
 const SOURCE = 'copilot';
 
-/** Discover all Copilot sessions across every workspaceStorage root. */
-function discover() {
-  const out = [];
+/**
+ * Discover all Copilot sessions: chats without a folder, chats in a project, and the CLI's.
+ * @param {(path:string, message:string)=>void} [onFailure] told when the CLI's database cannot be read
+ */
+function discover(onFailure = () => {}) {
+  const out = getGlobalStoragePaths().flatMap((dir) => discoverIn(path.join(dir, 'debug-logs'), null));
   for (const base of getWorkspaceStoragePaths()) {
-    // Chats started in a window with no folder open.
-    const loose = path.join(path.dirname(base), 'globalStorage', 'github.copilot-chat', 'debug-logs');
-    out.push(...discoverIn(loose, null));
-
     let hashes;
     try {
       hashes = fs.readdirSync(base, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
@@ -40,7 +39,7 @@ function discover() {
     }
   }
   const inVsCode = new Set(out.map((d) => d.sessionId));
-  return out.concat(cli.discover().filter((d) => !inVsCode.has(d.sessionId)));
+  return out.concat(cli.discover(onFailure).filter((d) => !inVsCode.has(d.sessionId)));
 }
 
 function discoverIn(debugLogsDir, workspace) {

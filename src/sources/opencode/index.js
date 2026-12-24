@@ -29,10 +29,19 @@ const SOURCE = 'opencode';
  * sourcePath is the session's message directory; subFiles lists the message
  * JSON files inside it (so the sync engine's change signature covers them).
  * @param {string} [override] ledgerLM.opencodeHome
+ * @param {(path:string, message:string)=>void} [onFailure] told about each database that cannot be read
  */
-function discover(override) {
+function discover(override, onFailure = () => {}) {
   const out = [];
-  for (const file of databaseFiles(getOpencodeDataDir(override))) out.push(...discoverDatabase(file));
+  let missingDatabase = false;
+  for (const file of databaseFiles(getOpencodeDataDir(override))) {
+    try {
+      out.push(...discoverDatabase(file));
+    } catch (err) {
+      missingDatabase = true;
+      onFailure(file, err.message);
+    }
+  }
   const inDatabase = new Set(out.map((d) => d.sessionId));
   for (const root of getOpencodeStorageRoots(override)) {
     const msgRoot = path.join(root, 'session', 'message');
@@ -55,6 +64,7 @@ function discover(override) {
         sourcePath: msgDir,
         subFiles: msgFiles,
         workspace: info.workspace,
+        fallback: missingDatabase, // the unreadable database may hold a newer copy of this session
         _info: info,
       });
     }

@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { computeCallCost } from '../src/compute/cost.js';
-import { getClaudePricing } from '../src/compute/pricing.js';
+import { getClaudePricing, getModelPricing } from '../src/compute/pricing.js';
+import { priceCall } from '../src/db/sync.js';
 
 describe('computeCallCost (Claude, derived cache rates)', () => {
   it('applies 0.1x read and 1.25x write multipliers (5m)', () => {
@@ -99,5 +103,39 @@ describe('pricing overrides', () => {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  /** Run `check` with a price file holding `prices`. */
+  function withPrices(prices, check) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ledgerlm-price-'));
+    const pricingOverridePath = path.join(tmp, 'prices.json');
+    try {
+      fs.writeFileSync(pricingOverridePath, JSON.stringify(prices));
+      check({ pricingOverridePath });
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+  }
+  it('keeps the listed cache price of a GPT model priced in the shared block', () => {
+    withPrices({ models: { 'gpt-6.2-sol': { input: 4, output: 20 } }, aliases: { 'team-gpt': 'gpt-6.2-sol' } }, (opts) => {
+      for (const id of ['gpt-6.2-sol', 'openai/gpt-6.2-sol', 'team-gpt']) {
+        expect(getModelPricing(id, opts)).toMatchObject({ input: 4, output: 20, cacheRead: 0.1 });
+      }
+      const call = { model: 'gpt-6.2-sol', cost: 0, inputFresh: 0, cacheRead: 1000000, cacheWrite: 0, output: 0 };
+      expect(priceCall('opencode', { ...call }, opts).cost).toBeCloseTo(0.1, 9);
+      expect(priceCall('opencode', { ...call }, opts).cost).toBe(priceCall('codex', { ...call }, opts).cost);
+    });
+  });
+  it('still finds Claude models, and models only the shared block knows', () => {
+    withPrices({ models: { 'claude-opus-5-6': { input: 3, output: 9 }, 'house-model': { input: 1, output: 2 } } }, (opts) => {
+      expect(getModelPricing('claude-opus-5.6', opts)).toMatchObject({ input: 3, cacheRead: getClaudePricing('claude-opus-5-6').cacheRead });
+      expect(getModelPricing('house-model', opts)).toMatchObject({ input: 1, output: 2 });
+      expect(getModelPricing('nobody-knows', opts)).toBeNull();
+    });
+  });
+  it('treats an OpenCode model priced at 0 as free, not as unpriced', () => {
+    withPrices({ models: { 'house-model': { input: 0, output: 0 } } }, (opts) => {
+      const call = { cost: 0, inputFresh: 100, cacheRead: 0, cacheWrite: 0, output: 10 };
+      expect(priceCall('opencode', { ...call, model: 'house-model' }, opts)).toMatchObject({ cost: 0, costStatus: 'estimate' });
+      expect(priceCall('opencode', { ...call, model: 'nobody-knows' }, opts).costStatus).toBe('unpriced');
+    });
   });
 });

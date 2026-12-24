@@ -83,5 +83,5 @@ new EventSource('/events').onmessage=e=>window.postMessage(JSON.parse(e.data),'*
     else if (pathname.startsWith('/ui/')) { res.setHeader('content-type', pathname.endsWith('.css') ? 'text/css' : 'text/javascript'); res.end(fs.readFileSync(path.join(root, 'src', 'ui', path.basename(pathname)))); }
     else if (pathname === '/sidebar') html(page(side.webview.html, theme, API));
     else html(page(fs.readFileSync(path.join(root, 'src', 'ui', 'index.html'), 'utf8').replace('{{css}}', '/ui/styles.css').replace('{{js}}', '/ui/app.js'), theme, API));
-  }).listen(8099, () => console.log('LedgerLM preview on http://localhost:8099'));
+  }).listen(8099, '127.0.0.1' /* this computer only, because it can show real logs */, () => console.log('LedgerLM preview on http://localhost:8099'));
 })();

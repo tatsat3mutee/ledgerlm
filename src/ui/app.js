@@ -414,11 +414,15 @@
   // --- clients ---
   const figures = (r) => `<td class="num">${r.sessions.toLocaleString('en-US')}</td><td class="num">${tok(tokensOf(r))}</td><td class="num">${costCell(r)}</td>`;
   const UNASSIGNED = 50;
+  let lastClients = null;
+  let showAllProjects = false;
   function renderClients(d) {
     // A background sync can redraw this table while someone is typing: keep their text and focus.
     const drafts = new Map($$('#unassignedTable input').map((i) => [i.dataset.ws, i.value]));
     const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.ws : undefined;
+    lastClients = d;
     const { clients, unassigned, names } = d;
+    const shown = showAllProjects ? unassigned : unassigned.slice(0, UNASSIGNED);
     $('clientsNote').textContent = clients.length
       ? `${period().label}. A statement lists projects, tools and amounts. It never includes prompts or folder paths.${d.markupPercent > 0 ? ` It adds ${d.markupPercent}% handling as its own line.` : ''}`
       : names.length ? 'None of your clients has any use in this period.' : 'No clients yet. Give a project below a client name to start.';
@@ -433,10 +437,10 @@
     $('clientsTable').classList.toggle('no-charge', d.basis !== 'plan' && !(d.markupPercent > 0));
     $('clientNames').innerHTML = names.map((n) => `<option value="${esc(n)}"></option>`).join('');
     $('unassignedPanel').classList.toggle('hidden', !unassigned.length);
-    document.querySelector('#unassignedTable tbody').innerHTML = unassigned.slice(0, UNASSIGNED).map((f) => `<tr>
+    document.querySelector('#unassignedTable tbody').innerHTML = shown.map((f) => `<tr>
         <td><span class="tool" title="${esc(f.workspace || '')}">${esc(f.project)}</span>${f.sources.map(toolTag).join('')}</td>${figures(f)}
         <td>${f.workspace ? `<input class="client-input" list="clientNames" maxlength="80" placeholder="Client name" aria-label="Client for ${esc(f.project)}" data-ws="${esc(f.workspace)}" /><button type="button" class="btn" data-act="assign">Assign</button>` : '<span class="muted">No folder was recorded</span>'}</td></tr>`).join('')
-      + (unassigned.length > UNASSIGNED ? `<tr><td colspan="5" class="muted">Showing the ${UNASSIGNED} most expensive of ${unassigned.length} projects.</td></tr>` : '');
+      + (shown.length < unassigned.length ? `<tr><td colspan="5" class="muted">Showing the ${UNASSIGNED} most expensive of ${unassigned.length.toLocaleString('en-US')} projects. <button type="button" class="lnk" data-act="showAll">Show all</button></td></tr>` : '');
     $$('#unassignedTable input').forEach((i) => {
       if (drafts.get(i.dataset.ws)) i.value = drafts.get(i.dataset.ws);
       if (focused && i.dataset.ws === focused) i.focus();
@@ -458,7 +462,13 @@
   $('page-clients').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]');
     if (!b) return;
-    if (b.dataset.act === 'assign') assignFrom(b.parentElement.querySelector('input'));
+    if (b.dataset.act === 'showAll') {
+      showAllProjects = true;
+      renderClients(lastClients);
+      // The button is gone, so carry on from the first new project. A row without a folder has no input.
+      const input = $$('#unassignedTable tbody tr').slice(UNASSIGNED).map((tr) => tr.querySelector('input')).find(Boolean);
+      if (input) input.focus();
+    } else if (b.dataset.act === 'assign') assignFrom(b.parentElement.querySelector('input'));
     else if (b.dataset.act === 'unassign') change('setClient', { workspace: b.dataset.ws, client: '' }, 'the client');
     else if (b.dataset.act === 'statement') call('exportStatement', { ...filter(), client: b.dataset.client, format: b.dataset.format }, 0).catch((err) => setStatus('Could not save the statement: ' + err.message, true));
   });

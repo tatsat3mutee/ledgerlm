@@ -13,7 +13,7 @@ const { fullSync } = require('./db/sync');
 const queries = require('./db/queries');
 const { getBudgetStatus, checkBudgets } = require('./compute/budget');
 const { buildExport } = require('./compute/exportReport');
-const { getClientReport, assignClient, buildStatement, getStatement } = require('./compute/clients');
+const { getClientReport, assignClient, buildStatement } = require('./compute/clients');
 const { getSavings, HANDOFF_PROMPT } = require('./compute/savings');
 const { getOverview, getSourceStatus } = require('./compute/overview');
 const { Watcher } = require('./watch/watcher');
@@ -481,10 +481,7 @@ function showPanel(context) {
   handle('getSessionModels', (p) => queries.getSessionModels(db, p.sessionId, queries.normalizeFilter(p)));
   handle('getToolUsage', (p) => queries.getToolUsage(db, queries.normalizeFilter(p)));
   handle('getClients', (p) => {
-    const f = queries.normalizeFilter(p);
-    const report = getClientReport(db, readClients(), f);
-    // What each statement will say, which differs from the usage cost with plan shares or handling.
-    for (const c of report.clients) c.charge = getStatement(db, readClients(), { ...f, client: c.client, ...statementOptions() }).total / 100;
+    const report = getClientReport(db, readClients(), queries.normalizeFilter(p), statementOptions());
     return { ...report, markupPercent: readMarkup(), basis: readBasis(), plans: { ...readUserSetting('plans', {}) } };
   });
   handle('setClient', async ({ workspace, client }) => {

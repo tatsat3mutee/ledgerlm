@@ -43,7 +43,7 @@ function getOverview(db, opts, { clients = {}, plans = {}, includeEstimates = tr
   };
   return {
     totals: rollUp(usage, (r) => r.source, (r) => ({ source: r.source })),
-    previousUsd: compare ? getSeries(db, { source: filter.source, ...compare }).reduce((a, r) => a + costOf(r, includeEstimates), 0) : null,
+    previousUsd: compare ? getSeries(db, { ...compare, source: filter.source }).reduce((a, r) => a + costOf(r, includeEstimates), 0) : null,
     series: getSeries(db, { ...filter, bucket }),
     projects: top(projects),
     models: top(models),

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import fs from 'fs';
 import os from 'os';
@@ -7,7 +7,7 @@ import path from 'path';
 const require = createRequire(import.meta.url);
 const { Database } = require('../src/db/db.js');
 const { getOverview, getSourceStatus } = require('../src/compute/overview.js');
-const { getStatement, planCost } = require('../src/compute/clients.js');
+const { getStatement, getClientReport, planCost } = require('../src/compute/clients.js');
 
 const at = (...a) => Math.floor(new Date(...a).getTime() / 1000);
 let dir; let db; let n = 0;
@@ -43,6 +43,11 @@ describe('getOverview', () => {
     expect(o.projects.rows.map((p) => p.usd)).toEqual([5, 0]);
     expect(o.previousUsd).toBe(0);
   });
+  it('compares the chosen tool with the same tool, not with all of them', () => {
+    use('/w/own', 'copilot', 'gpt-6.2-sol', at(2026, 9, 6), 7, 'billed');
+    const o = getOverview(db, { ...nov, source: 'copilot', compare: { ...oct, source: undefined } });
+    expect(o.previousUsd).toBe(7);
+  });
   it('lists every tool, used or not', () => {
     expect(getSourceStatus(db).map((s) => [s.source, s.sessions])).toEqual([['claudeCode', 3], ['copilot', 1], ['codex', 0], ['opencode', 0]]);
   });
@@ -59,5 +64,30 @@ describe('charging a share of a plan', () => {
     const s = (client) => getStatement(db, map, { client, ...nov, basis: 'plan', plans: { claudeCode: 100 } });
     expect(s('Acme').items.map((i) => [i.tool, i.cents, i.basis])).toEqual([['Claude Code', 7500, 'Share of plan'], ['GitHub Copilot', 500, 'Metered']]);
     expect(s('Own').total).toBe(2500); // 75 + 25 = the whole $100 plan
+  });
+  it('shares add up to the plan for all time, whenever each client started', () => {
+    const map = { '/w/acme': 'Acme', '/w/own': 'Own' }; // Own starts in October, Acme in November
+    const s = (client) => getStatement(db, map, { client, toTs: nov.toTs, basis: 'plan', plans: { claudeCode: 100 } });
+    const claude = (client) => s(client).items.find((i) => i.tool === 'Claude Code').cents;
+    expect(claude('Acme') + claude('Own')).toBe(Math.round(planCost(100, at(2026, 9, 5), nov.toTs) * 100));
+    expect(claude('Acme')).toBe(claude('Own')); // $30 each
+    expect(s('Acme').from).toBe('2026-10-05');
+  });
+  it('charges a plan only from the first use of its own tool', () => {
+    use('/w/own', 'copilot', 'gpt-6.2-sol', at(2026, 0, 3), 1, 'billed'); // long before Claude Code
+    const map = { '/w/acme': 'Acme', '/w/own': 'Own' };
+    const s = (client) => getStatement(db, map, { client, toTs: nov.toTs, basis: 'plan', plans: { claudeCode: 100 } });
+    const plan = (client) => s(client).items.find((i) => i.basis === 'Share of plan').cents;
+    expect(plan('Acme') + plan('Own')).toBe(Math.round(planCost(100, at(2026, 9, 5), nov.toTs) * 100));
+    expect([s('Acme').from, s('Own').from]).toEqual(['2026-10-05', '2026-01-03']);
+  });
+  it('works out every client’s charge from one reading of the usage', () => {
+    const map = { '/w/acme': 'Acme', '/w/own': 'Own' };
+    const billing = { basis: 'plan', plans: { claudeCode: 100 }, markupPercent: 10 };
+    const query = vi.spyOn(db, 'query');
+    const report = getClientReport(db, map, nov, billing);
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(report.clients.map((c) => [c.client, c.charge])).toEqual(
+      report.clients.map((c) => [c.client, getStatement(db, map, { ...nov, ...billing, client: c.client }).total / 100]));
   });
 });

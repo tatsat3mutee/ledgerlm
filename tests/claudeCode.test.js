@@ -59,6 +59,16 @@ describe('claudeCode.parse', () => {
     }
   });
 
+  it('leaves Claude Code’s own tags around pasted text out of the title', () => {
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'llm-title-')), 's.jsonl');
+    const titleOf = (content) => {
+      fs.writeFileSync(file, JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+      return claudeCode.parse(file).title;
+    };
+    expect(titleOf('<pasted_content id="1a2b">\nPlan the cart page\n</pasted_content id="1a2b">')).toBe('Plan the cart page');
+    expect(titleOf('Fix this: <pasted_content id="1a2b">it fails</pasted_content> today')).toBe('Fix this: it fails today');
+    expect(titleOf([{ type: 'text', text: '<pasted_content id="1a2b"></pasted_content>' }, { type: 'text', text: 'Explain <div>' }])).toBe('Explain <div>');
+  });
   it('captures title, workspace, and models', () => {
     expect(parsed.title).toMatch(/refactor the auth module/);
     expect(parsed.workspace).toMatch(/demo/);

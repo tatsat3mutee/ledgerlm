@@ -15,12 +15,12 @@ const copilotCli = require('../sources/copilot/cli');
 const opencode = require('../sources/opencode');
 const { closeSharedFiles } = require('../utils/sqliteFile');
 const { computeCallCost } = require('../compute/cost');
-const { getClaudePricing, getOpenAIPricing, pricingSignature } = require('../compute/pricing');
+const { getClaudePricing, getOpenAIPricing, getModelPricing, pricingSignature } = require('../compute/pricing');
 const { costConfidence, CONFIDENCE_SQL } = require('../compute/confidence');
 const { applyPrivacy, normalizePrivacyMode, isRedacted } = require('../compute/privacy');
 const log = require('../utils/logger');
 
-const PARSER_VERSION = 13; // bump to force a full re-sync when parsing logic changes
+const PARSER_VERSION = 14; // bump to force a full re-sync when parsing logic changes
 const ALL_SOURCES = ['claudeCode', 'copilot', 'codex', 'opencode'];
 const COST_SIGNATURE_KEY = 'cost_signature';
 const PRIVACY_MODE_KEY = 'privacy_mode';
@@ -102,9 +102,9 @@ function priceCall(source, call, config = {}) {
     call.cost = metered ? call.aiu / 1e11 : 0;
     call.costStatus = metered || noTokens ? 'billed' : 'unpriced';
   } else if (source === 'opencode') {
-    const pricing = call.cost > 0 ? null : getClaudePricing(call.model, config) || getOpenAIPricing(call.model, config);
+    const pricing = call.cost > 0 ? null : getModelPricing(call.model, config);
     if (!(call.cost > 0)) call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
-    call.costStatus = call.cost > 0 || noTokens ? 'estimate' : 'unpriced';
+    call.costStatus = call.cost > 0 || pricing || noTokens ? 'estimate' : 'unpriced';
   } else {
     const pricing = source === 'codex' ? getOpenAIPricing(call.model, config) : getClaudePricing(call.model, config);
     call.cost = computeCallCost(call, pricing, { cacheWriteTtl: config.cacheWriteTtl });
@@ -165,15 +165,15 @@ function discoverAll(config, result) {
   const sources = Array.isArray(config.sources) ? config.sources : ALL_SOURCES;
   const plan = [
     ['claudeCode', () => claudeCode.discover(config.claudeCodeHome)],
-    ['copilot', () => copilot.discover()],
-    ['codex', () => codex.discover(config.codexHome)],
-    ['opencode', () => opencode.discover(config.opencodeHome)],
+    ['copilot', (onFailure) => copilot.discover(onFailure)],
+    ['codex', (onFailure) => codex.discover(config.codexHome, onFailure)],
+    ['opencode', (onFailure) => opencode.discover(config.opencodeHome, onFailure)],
   ];
   const descriptors = [];
   for (const [source, discover] of plan) {
     if (!sources.includes(source)) continue;
     try {
-      descriptors.push(...discover());
+      descriptors.push(...discover((path, message) => recordFailure(result, { source, path, message })));
     } catch (err) {
       recordFailure(result, { source, message: 'discovery failed: ' + err.message });
     }
@@ -185,6 +185,11 @@ function recordFailure(result, failure) {
   result.errors++;
   if (result.failures.length < MAX_REPORTED_FAILURES) result.failures.push(failure);
   log.warn('sync error', failure.sessionId || failure.source, failure.message);
+}
+
+/** Remove one session's stored usage. Its `sync_log` entries stay, because they are kept per file. */
+function removeSession(db, sessionId) {
+  for (const table of ['llm_calls', 'tool_events', 'sessions']) db.run(`DELETE FROM ${table} WHERE session_id = $id`, { $id: sessionId });
 }
 
 /**
@@ -200,9 +205,7 @@ function pruneRemovedSources(db) {
   if (!stale.length) return 0;
   db.transaction(() => {
     for (const row of stale) {
-      db.run('DELETE FROM llm_calls WHERE session_id = $id', { $id: row.session_id });
-      db.run('DELETE FROM tool_events WHERE session_id = $id', { $id: row.session_id });
-      db.run('DELETE FROM sessions WHERE session_id = $id', { $id: row.session_id });
+      removeSession(db, row.session_id);
       db.run('DELETE FROM sync_log WHERE session_id = $id', { $id: row.session_id });
     }
   });
@@ -306,14 +309,28 @@ function fileSignature(paths) {
   return { mtime, size };
 }
 
-/** Drop messages already counted in another session: resuming or forking copies the history. */
-function withoutCopies(db, sessionId, calls) {
-  const ids = calls.map((c) => c.messageId).filter(Boolean);
-  if (!ids.length) return calls;
+/** Drop messages, and their tool use, already counted in another session: resuming or forking copies the history. */
+function dropCopies(db, sessionId, parsed) {
+  const ids = parsed.calls.map((c) => c.messageId).filter(Boolean);
+  if (!ids.length) return;
   const counted = new Set(db.query(`SELECT message_id FROM llm_calls
     WHERE session_id <> $s AND message_id IN (SELECT value FROM json_each($ids))`, { $s: sessionId, $ids: JSON.stringify(ids) }).map((r) => r.message_id));
-  return counted.size ? calls.filter((c) => !counted.has(c.messageId)) : calls;
+  if (!counted.size) return;
+  const isNew = (x) => !counted.has(x.messageId);
+  parsed.calls = parsed.calls.filter(isNew);
+  parsed.toolEvents = parsed.toolEvents.filter(isNew);
+  parsed.hasCopies = true;
 }
+
+/** Whether a Codex session's usage is stored, under its own id or the short one of older versions. */
+function isStored(db, codexId) {
+  return !!db.scalar('SELECT 1 FROM llm_calls WHERE session_id IN ($id, $old) LIMIT 1', { $id: 'cx:' + codexId, $old: codex.oldSessionId(`rollout--${codexId}.jsonl`) });
+}
+
+const tokensOf = (calls) => calls.reduce((a, c) => a + promptTokens(c) + (c.output || 0), 0);
+const storedTokens = (db, sessionId) => db.scalar(`SELECT COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens), 0)
+  FROM llm_calls WHERE session_id = $s`, { $s: sessionId });
+const storedPath = (db, sessionId) => db.scalar('SELECT source_path FROM sessions WHERE session_id = $s', { $s: sessionId });
 
 /** Sync one session; returns true if (re)synced, false if skipped/empty. */
 function syncSession(db, d, config) {
@@ -337,8 +354,29 @@ function syncSession(db, d, config) {
   else if (d.source === 'opencode') parsed = opencode.parse(d.sourcePath, d.subFiles, d._info);
   else parsed = claudeCode.parse(d.sourcePath, d.subFiles);
 
-  if (d.source === 'claudeCode') parsed.calls = withoutCopies(db, d.sessionId, parsed.calls);
-  if (!parsed.calls.length) return false;
+  if (d.source === 'claudeCode') dropCopies(db, d.sessionId, parsed);
+  // No usage at all can also mean an unreadable log, so what is stored stays. When everything was
+  // a copy that is counted elsewhere, the rows an earlier version stored for this session have to go.
+  const isCounted = parsed.hasCopies && (!parsed.missingAncestor || isStored(db, parsed.missingAncestor));
+  if (!parsed.calls.length && !isCounted) return false;
+  // A stand-in for a database that is unreadable today only counts when it knows more than that database told us.
+  // An OpenCode session that already came from these JSON files never was in that database.
+  const isStandIn = d.fallback && !(d.source === 'opencode' && storedPath(db, d.sessionId) === d.sourcePath);
+  if (isStandIn && tokensOf(parsed.calls) <= storedTokens(db, d.sessionId)) return false;
+
+  const replaceStored = (insert) => db.transaction(() => {
+    removeSession(db, d.sessionId);
+    const oldId = d.source === 'codex' ? codex.oldSessionId(d.sourcePath) : null;
+    if (oldId) removeSession(db, oldId);
+    insert();
+    db.run(`INSERT OR REPLACE INTO sync_log (file_path, session_id, source, mtime, size, parser_version, synced_at)
+      VALUES ($p, $s, $src, $mt, $sz, $pv, $now)`, {
+      $p: logKey, $s: d.sessionId, $src: d.source,
+      $mt: sig.mtime, $sz: sig.size, $pv: PARSER_VERSION,
+      $now: Math.floor(Date.now() / 1000),
+    });
+  });
+  if (!parsed.calls.length) { replaceStored(() => {}); return true; }
 
   const agg = {
     input: 0, cacheRead: 0, cacheWrite: 0, output: 0, cost: 0, credits: 0,
@@ -369,17 +407,7 @@ function syncSession(db, d, config) {
   const breaks = analyzeCacheBreaks(parsed.calls);
   const confidence = costConfidence(agg);
 
-  db.transaction(() => {
-    if (d.source === 'codex') {
-      // Earlier versions shortened Codex session ids: remove what they stored for this file.
-      for (const old of db.query("SELECT session_id FROM sessions WHERE source = 'codex' AND source_path = $p AND session_id <> $s", { $p: d.sourcePath, $s: d.sessionId })) {
-        for (const table of ['llm_calls', 'tool_events', 'sessions']) db.run(`DELETE FROM ${table} WHERE session_id = $o`, { $o: old.session_id });
-      }
-    }
-    db.run('DELETE FROM llm_calls WHERE session_id = $s', { $s: d.sessionId });
-    db.run('DELETE FROM tool_events WHERE session_id = $s', { $s: d.sessionId });
-    db.run('DELETE FROM sessions WHERE session_id = $s', { $s: d.sessionId });
-
+  replaceStored(() => {
     db.run(`INSERT INTO sessions (
       session_id, source, title, workspace, start_time, end_time, models_json,
       total_calls, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens,
@@ -454,13 +482,6 @@ function syncSession(db, d, config) {
         $err: e.isError ? 1 : 0,
         $dur: typeof e.durMs === 'number' ? e.durMs : null,
       })));
-
-    db.run(`INSERT OR REPLACE INTO sync_log (file_path, session_id, source, mtime, size, parser_version, synced_at)
-      VALUES ($p, $s, $src, $mt, $sz, $pv, $now)`, {
-      $p: logKey, $s: d.sessionId, $src: d.source,
-      $mt: sig.mtime, $sz: sig.size, $pv: PARSER_VERSION,
-      $now: Math.floor(Date.now() / 1000),
-    });
   });
 
   return true;

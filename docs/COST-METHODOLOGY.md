@@ -9,8 +9,8 @@ Every LLM call is tagged with a `cost_status` when it is synced:
 | Call status | Meaning |
 |---|---|
 | `billed` | Metered cost — a Copilot call carrying `copilotUsageNanoAiu`. |
-| `estimate` | API list-price figure — Claude Code / Codex priced from the bundled tables, or OpenCode's recorded cost. |
-| `unpriced` | No trustworthy cost — unlisted model, Copilot call from a log that predates the credit field, or OpenCode recording `$0`. Tokens still count. Calls that used no tokens at all (aborted/failed requests) are never unpriced: they certainly cost $0. |
+| `estimate` | API list-price figure — Claude Code / Codex priced from the bundled tables, or OpenCode's recorded cost (its `$0` calls are priced from the tables). |
+| `unpriced` | No trustworthy cost — unlisted model, Copilot call from a log that predates the credit field. Tokens still count. Calls that used no tokens at all (aborted/failed requests) are never unpriced: they certainly cost $0. |
 
 Any aggregate (a source card, a session, a model row, the total, an export row) derives its `cost_confidence` from the call counts **inside the selected time window**:
 
@@ -59,36 +59,36 @@ All-priced sessions are tagged `estimate`.
 Codex CLI records token counts per call (`token_count` events with `last_token_usage.{input_tokens, cached_input_tokens, output_tokens, reasoning_output_tokens}`) but **no cost**, so USD is estimated from a bundled OpenAI price table in [`src/sources/codex/pricing.json`](../src/sources/codex/pricing.json):
 
 ```
-fresh_input = max(0, input_tokens − cached_input_tokens)   # input includes cached reads
-output      = output_tokens                                  # already includes reasoning
-cost = fresh_input·input$ + cached·cacheRead$ + output·output$   ÷ 1,000,000
+fresh_input = input_tokens − cached_input_tokens − cache_write_input_tokens   # input includes both
+output      = output_tokens                                                  # already includes reasoning
+cost = fresh_input·input$ + cached·cacheRead$ + cache_write·cacheWrite$ + output·output$   ÷ 1,000,000
 ```
 
 - Rates are listed **per exact model id** (`gpt-5.1-codex`, `gpt-5-mini`, `o4-mini`, …). A trailing snapshot date (`gpt-4o-2024-08-06`) is stripped only when the dated id itself is not listed. Unlisted ids (including unknown variants such as `gpt-4o-mini-search-preview`) are `unpriced`.
 - Models with long-context pricing switch rates above 272K input tokens. Models without a cached-input rate bill cached tokens at the input rate.
-- OpenAI uses **implicit prompt caching**: Codex logs no cache-write tokens, so cache-write is always 0 for this source (the `cacheWriteTtl` setting does not apply).
+- OpenAI uses **implicit prompt caching**. Newer Codex versions log cache writes, which are priced at the model's cache-write rate; older ones do not, so cache-write is 0 there. The `cacheWriteTtl` setting does not apply.
 - **ChatGPT-plan sign-in**: if you use Codex with a ChatGPT Plus/Pro plan, your real marginal cost is $0 — the estimate is the API-equivalent value of that usage, not a bill.
 
 All-priced sessions are tagged `estimate`.
 
 ### OpenCode — cost recorded by the tool
-OpenCode computes a per-message `cost` itself (from provider list prices via models.dev) and stores it alongside `tokens.{input, output, reasoning, cache.{read, write}}` in each assistant message. LedgerLM uses that figure **as-is** — no bundled price table needed:
+OpenCode computes a per-message `cost` itself (from provider list prices via models.dev) and stores it alongside `tokens.{input, output, reasoning, cache.{read, write}}` in each assistant message. LedgerLM uses that figure **as-is** when it is above 0:
 
 - `tokens.input` is already fresh input (cache reads are recorded separately), so no subtraction is applied.
-- Cache reads **and writes** are both recorded — OpenCode is the only estimate-class source with real cache-write token counts.
-- Free/subscription providers record `cost: 0`; because that is indistinguishable from "unknown", those calls are `unpriced` — they contribute tokens but no USD.
+- Cache reads **and writes** are both recorded.
+- Free/subscription providers record `cost: 0`. Those calls are estimated from the bundled tables, or from your own prices. A model in neither is `unpriced`; a model you price at 0 is a known $0.
 
 Because it is a list-price computation rather than a bill, priced calls are tagged `estimate`.
 
 ## Updating prices
 
-Each table carries `_meta` provenance (`source` URL and `lastVerified` date). When prices change, add or edit the exact model ids under `models` in [`src/sources/claudeCode/pricing.json`](../src/sources/claudeCode/pricing.json) (Anthropic) or [`src/sources/codex/pricing.json`](../src/sources/codex/pricing.json) (OpenAI), update `lastVerified`, and confirm the numbers at <https://platform.claude.com/docs/en/about-claude/pricing> and <https://developers.openai.com/api/docs/pricing>. Use `aliases` for alternate ids of the same model. Stored estimates are recalculated automatically on the next sync because the tables' fingerprint changes. Copilot and OpenCode need no maintenance — Copilot rides on the credit field in your logs and OpenCode records cost itself.
+Each table carries `_meta` provenance (`source` URL and `lastVerified` date). When prices change, add or edit the exact model ids under `models` in [`src/sources/claudeCode/pricing.json`](../src/sources/claudeCode/pricing.json) (Anthropic) or [`src/sources/codex/pricing.json`](../src/sources/codex/pricing.json) (OpenAI), update `lastVerified`, and confirm the numbers at <https://platform.claude.com/docs/en/about-claude/pricing> and <https://developers.openai.com/api/docs/pricing>. Use `aliases` for alternate ids of the same model. Stored estimates are recalculated automatically on the next sync because the tables' fingerprint changes. Copilot needs no maintenance, because it rides on the credit field in your logs. OpenCode uses the tables only for calls it recorded at $0.
 
 ## Caveats
 
 - Credits/USD are only as complete as your logs: older Copilot sessions that predate `copilotUsageNanoAiu` show `—`/`≥`.
-- The Claude Code, Codex, and OpenCode figures are API-list-price, not your actual subscription cost; treat them as a relative signal, not a bill. Regional/data-residency uplifts, batch discounts, and fast-mode premiums are not modeled.
-- Cache-write pricing assumes the configured TTL uniformly; mixed-TTL sessions are approximated. (Claude Code only — Codex logs no cache writes, and OpenCode records its own cost.)
+- The Claude Code, Codex, and OpenCode figures are API-list-price, not your actual subscription cost; treat them as a relative signal, not a bill. Regional/data-residency uplifts, and batch discounts are not modeled. Fast mode is priced only for models that list a fast rate; for others it is `unpriced`.
+- When a Claude Code log says how long each cache write lasts, that decides its price. Only older logs, which do not say, use the `cacheWriteTtl` setting.
 
 ## Savings
 

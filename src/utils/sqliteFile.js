@@ -4,7 +4,8 @@
  * OpenCode and Copilot CLI keep their databases in WAL mode, so recent writes sit in a
  * separate `-wal` file. Node's built-in SQLite reads both, without loading the file into
  * memory, and is used when the host has it. Otherwise the file is read into sql.js with the
- * committed WAL pages merged in; that path is limited to MAX_IN_MEMORY.
+ * committed WAL pages merged in; that path is limited to MAX_IN_MEMORY. A file that keeps
+ * changing while it is read is an error, so the caller can keep what it has.
  */
 
 const fs = require('fs');
@@ -35,6 +36,10 @@ function walChecksum(buf, start, end, bigEndian, sum) {
   return [s0, s1];
 }
 
+function assertFits(bytes) {
+  if (bytes > MAX_IN_MEMORY) throw new Error(`the database is too large to read (${Math.round(bytes / 1048576)} MB) without a newer VS Code`);
+}
+
 /** Apply every committed WAL frame to a copy of the main file. */
 function mergeWal(main, wal) {
   if (wal.length < 32) return main;
@@ -62,6 +67,7 @@ function mergeWal(main, wal) {
     }
   }
   if (!dbPages) return main;
+  assertFits(dbPages * pageSize);
   const out = Buffer.alloc(dbPages * pageSize);
   main.copy(out, 0, 0, Math.min(main.length, out.length));
   for (const [page, offset] of pages) {
@@ -72,18 +78,23 @@ function mergeWal(main, wal) {
 
 const readIfExists = (p) => { try { return fs.readFileSync(p); } catch (err) { if (err.code === 'ENOENT') return Buffer.alloc(0); throw err; } };
 
+const sizeIfExists = (p) => { try { return fs.statSync(p).size; } catch (err) { if (err.code === 'ENOENT') return 0; throw err; } };
+
+/** The file and its WAL from one moment: a checkpoint between the two reads would pair a new file with an old WAL. */
+function readStable(file) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assertFits(fs.statSync(file).size + sizeIfExists(file + '-wal'));
+    const before = signature(file);
+    const main = fs.readFileSync(file);
+    const wal = readIfExists(file + '-wal');
+    if (signature(file) === before) return { main, wal };
+  }
+  throw new Error('the database changed while it was being read; it will be read at the next sync');
+}
+
 function openInMemory(file) {
   if (!SQL) throw new Error('sql.js is not loaded');
-  const { size } = fs.statSync(file);
-  if (size > MAX_IN_MEMORY) throw new Error(`${file} is too large to read (${Math.round(size / 1048576)} MB) without a newer VS Code`);
-  // A checkpoint between the two reads would pair a new file with an old WAL: read again if it moved.
-  let main; let wal;
-  for (let i = 0; i < 3; i++) {
-    const before = signature(file);
-    main = fs.readFileSync(file);
-    wal = readIfExists(file + '-wal');
-    if (signature(file) === before) break;
-  }
+  const { main, wal } = readStable(file);
   const merged = Buffer.from(mergeWal(main, wal));
   if (merged.length > 19) { merged[18] = 1; merged[19] = 1; } // an in-memory copy cannot run in WAL mode
   const db = new SQL.Database(merged);
@@ -104,12 +115,17 @@ function openInMemory(file) {
 function openNative(file) {
   const DatabaseSync = nativeSqlite();
   if (!DatabaseSync) return null;
+  let db;
   try {
-    const db = new DatabaseSync(file, { readOnly: true });
+    db = new DatabaseSync(file, { readOnly: true });
     db.exec('PRAGMA busy_timeout = 1000');
     db.prepare('SELECT count(*) AS n FROM sqlite_master').get();
     return { all: (sql, params = []) => db.prepare(sql).all(...params), close: () => db.close() };
-  } catch { return null; }
+  } catch {
+    // On Windows an open handle stops the other tool from replacing or deleting its own file.
+    try { if (db) db.close(); } catch { /* never opened */ }
+    return null;
+  }
 }
 
 /** Changes whenever the database or its WAL changes. */
