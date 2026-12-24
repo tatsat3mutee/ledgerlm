@@ -3,6 +3,7 @@
  *
  * Layout:
  *   ~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl
+ *   ~/.codex/archived_sessions/rollout-<ts>-<uuid>.jsonl(.zst)
  *
  * Each line: { timestamp: ISO, type, payload }.
  *   - session_meta:  payload { id, timestamp, cwd, originator, cli_version }
@@ -22,22 +23,29 @@
 const fs = require('fs');
 const zlib = require('zlib');
 const path = require('path');
-const { getCodexSessionsDir } = require('./paths');
+const { getCodexRoots } = require('./paths');
 
 const SOURCE = 'codex';
 const FILE_RE = /^rollout-(?:\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-)?([\w-]+)\.jsonl(\.zst)?$/;
+
+const OLD_ID_RE = /^rollout-.*-([0-9a-fA-F-]{8,})\.jsonl(\.zst)?$/;
+
+/** The id that versions before 1.0 stored this session under: only the last part of the file name. */
+function oldSessionId(file) {
+  const m = OLD_ID_RE.exec(path.basename(file));
+  return m ? 'cx:' + m[1] : null;
+}
 
 /**
  * Discover Codex CLI sessions (one rollout file per session): the
  * sessions/<YYYY>/<MM>/<DD>/ tree, plus archived_sessions/ next to it.
  * @param {string} [override] ledgerLM.codexHome
+ * @param {(path:string, message:string)=>void} [onFailure] told about sessions that cannot be read
  */
-function discover(override) {
-  const sessionsDir = getCodexSessionsDir(override);
-  if (!sessionsDir) return [];
-
+function discover(override, onFailure = () => {}) {
   const bySession = new Map();
-  const stack = [sessionsDir, path.join(path.dirname(sessionsDir), 'archived_sessions')].map((dir) => ({ dir, depth: 0 })).reverse();
+  const unsupported = new Map(); // session -> compressed file this Node version cannot open
+  const stack = getCodexRoots(override).map((dir) => ({ dir, depth: 0 })).reverse();
   while (stack.length) {
     const { dir, depth } = stack.pop();
     let entries;
@@ -48,7 +56,8 @@ function discover(override) {
         continue;
       }
       const m = FILE_RE.exec(e.name);
-      if (!m || (m[2] && !zlib.zstdDecompressSync)) continue;
+      if (!m) continue;
+      if (m[2] && !zlib.zstdDecompressSync) { unsupported.set(m[1], path.join(dir, e.name)); continue; }
       const known = bySession.get(m[1]);
       // The same session can exist twice (archived, or compressed): the plain live copy wins.
       if (known && !(known.sourcePath.endsWith('.zst') && !m[2])) continue;
@@ -61,18 +70,19 @@ function discover(override) {
       });
     }
   }
+  const skipped = [...unsupported].filter(([id]) => !bySession.has(id)).map(([, file]) => file);
+  if (skipped.length) onFailure(skipped[0], `${skipped.length} compressed session${skipped.length === 1 ? '' : 's'} cannot be opened by this version of VS Code. Update VS Code to include them.`);
   const out = [...bySession.values()];
   const files = new Map(out.map((d) => [d.sessionId.slice(3), d.sourcePath]));
   for (const d of out) d.parentFile = (id) => files.get(id) || null;
   return out;
 }
 
+/** Records of a rollout file; none if it was moved away since discovery. Throws if it is damaged. */
 function readRecords(file) {
-  let text;
-  try {
-    const raw = fs.readFileSync(file);
-    text = (file.endsWith('.zst') ? zlib.zstdDecompressSync(raw) : raw).toString('utf-8');
-  } catch { return []; }
+  let raw;
+  try { raw = fs.readFileSync(file); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+  const text = (file.endsWith('.zst') ? zlib.zstdDecompressSync(raw) : raw).toString('utf-8');
   const out = [];
   for (const line of text.split('\n')) {
     if (!line.trim()) continue;
@@ -105,7 +115,8 @@ function replayFilter(meta, metaTs, parentFile) {
   const forkedAt = Date.parse(metaTs);
   if (!parentId || !Number.isFinite(forkedAt)) return () => false;
   const file = parentFile ? parentFile(String(parentId)) : null;
-  const parent = file ? new Set(readRecords(file).map(usageIdentity).filter(Boolean)) : null;
+  let parent = null;
+  try { if (file) parent = new Set(readRecords(file).map(usageIdentity).filter(Boolean)); } catch { /* as if the parent were gone */ }
   let last = forkedAt;
   let inBurst = true;
   return (rec) => {
@@ -124,10 +135,11 @@ function replayFilter(meta, metaTs, parentFile) {
  * Parse a Codex rollout file into normalized calls.
  * @param {string} mainPath
  * @param {(sessionId:string)=>string|null} [parentFile] finds another session's rollout file
- * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null}}
+ * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, hasCopies:boolean}}
+ *   `hasCopies`: usage was left out because another session has it
  */
 function parse(mainPath, parentFile) {
-  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null };
+  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, hasCopies: false };
   const models = new Set();
   let currentModel = null;
   let isReplay = null;
@@ -175,6 +187,7 @@ function parse(mainPath, parentFile) {
 
     const isTokenCount = rec.type === 'event_msg' && p.type === 'token_count';
     if (isReplay && isReplay(rec)) {
+      if (usageIdentity(rec)) result.hasCopies = true;
       if (isTokenCount && p.info && p.info.total_token_usage) previousTotal = counters(p.info.total_token_usage);
       if (p.type === 'user_message' && !result.title) result.title = clean(p.message); // named after what it continues
       continue;
@@ -222,4 +235,4 @@ function clean(text) {
   return t.slice(0, 200);
 }
 
-module.exports = { discover, parse, SOURCE };
+module.exports = { discover, parse, oldSessionId, SOURCE };

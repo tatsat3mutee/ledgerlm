@@ -1,38 +1,42 @@
 /**
- * @fileoverview Cross-platform VS Code workspaceStorage path resolution for Copilot logs.
+ * @fileoverview Where VS Code keeps Copilot's logs, on every platform.
  */
 
 const fs = require('fs');
 const path = require('path');
 
-let derivedBase = null;
+let derivedUserDir = null;
 
-/** Register the extension globalStorage path; lets us derive workspaceStorage in containers. */
+/** Register the extension globalStorage path; lets us derive VS Code's user folder in containers. */
 function setGlobalStorageBase(globalStorageFsPath) {
   if (globalStorageFsPath) {
-    derivedBase = path.join(path.dirname(path.dirname(globalStorageFsPath)), 'workspaceStorage');
+    derivedUserDir = path.dirname(path.dirname(globalStorageFsPath));
   }
 }
 
-/** All existing VS Code workspaceStorage roots (Stable + Insiders, all OSes). */
-function getWorkspaceStoragePaths() {
+/** `sub` in every VS Code user folder that has it (Stable + Insiders, all OSes). */
+function inUserDirs(...sub) {
   const home = process.env.HOME || process.env.USERPROFILE || '';
   const appdata = process.env.APPDATA;
   const candidates = [
-    path.join(home, 'Library/Application Support/Code/User/workspaceStorage'),
-    path.join(home, 'Library/Application Support/Code - Insiders/User/workspaceStorage'),
+    path.join(home, 'Library/Application Support/Code/User'),
+    path.join(home, 'Library/Application Support/Code - Insiders/User'),
     ...(appdata ? [
-      path.join(appdata, 'Code/User/workspaceStorage'),
-      path.join(appdata, 'Code - Insiders/User/workspaceStorage'),
+      path.join(appdata, 'Code/User'),
+      path.join(appdata, 'Code - Insiders/User'),
     ] : []),
-    path.join(home, '.config/Code/User/workspaceStorage'),
-    path.join(home, '.config/Code - Insiders/User/workspaceStorage'),
+    path.join(home, '.config/Code/User'),
+    path.join(home, '.config/Code - Insiders/User'),
   ];
-  const existing = candidates.filter(p => fs.existsSync(p));
-  if (existing.length) return existing;
-  if (derivedBase && fs.existsSync(derivedBase)) return [derivedBase];
-  return [];
+  const existing = (dirs) => dirs.map((dir) => path.join(dir, ...sub)).filter((p) => fs.existsSync(p));
+  const found = existing(candidates);
+  return found.length || !derivedUserDir ? found : existing([derivedUserDir]);
 }
+
+/** Folders with one sub-folder per project that was opened. */
+const getWorkspaceStoragePaths = () => inUserDirs('workspaceStorage');
+/** Copilot's folders for chats started in a window with no folder open. */
+const getGlobalStoragePaths = () => inUserDirs('globalStorage', 'github.copilot-chat');
 
 /** Decode a workspace.json folder/workspace URI to a filesystem path. */
 function decodeWorkspacePath(raw) {
@@ -47,4 +51,4 @@ function decodeWorkspacePath(raw) {
   }
 }
 
-module.exports = { setGlobalStorageBase, getWorkspaceStoragePaths, decodeWorkspacePath };
+module.exports = { setGlobalStorageBase, getWorkspaceStoragePaths, getGlobalStoragePaths, decodeWorkspacePath };

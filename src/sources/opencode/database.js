@@ -10,6 +10,7 @@
  * so messages are read from both and counted once by id.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { sharedSqliteFile, columnsOf } = require('../../utils/sqliteFile');
@@ -26,6 +27,9 @@ function databaseFiles(dataDir) {
 }
 
 const toSec = (ms) => (typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? Math.floor(ms > 1e12 ? ms / 1000 : ms) : null);
+
+/** A number that changes when a message is added or removed, or the session is renamed or moved. */
+const fingerprint = (...parts) => crypto.createHash('sha1').update(JSON.stringify(parts)).digest().readUIntBE(0, 6);
 
 function discoverDatabase(file) {
   const db = sharedSqliteFile(file);
@@ -55,7 +59,7 @@ function discoverDatabase(file) {
       sourcePath: file,
       logKey: `${file}#${id}`, // many sessions share one file
       subFiles: [],
-      signature: { mtime: newest, size: n },
+      signature: { mtime: newest, size: fingerprint(n, s.title, s.directory) },
       workspace: s.directory || null,
       _info: { title: s.title ? String(s.title).slice(0, 200) : null, parentID: s.parent_id || null, dbSession: id },
     });

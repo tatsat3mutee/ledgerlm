@@ -27,7 +27,10 @@ function storeDatabase(home) {
   try {
     const cols = columnsOf(sharedSqliteFile(file), TABLE);
     return ['id', 'session_id', 'model', 'input_tokens', 'created_at'].every((c) => cols.includes(c)) ? { file, cols } : null;
-  } catch { return null; } // unreadable right now: the event files still have the usage
+  } catch (err) {
+    if (err.transient) throw err; // busy: keep the stored requests, which are more exact than the event files
+    return null; // unreadable: the event files still have the usage
+  }
 }
 
 function discover() {

@@ -1,8 +1,9 @@
 /**
- * @fileoverview Resolve the Codex CLI session storage directory.
+ * @fileoverview Resolve the folders where Codex CLI keeps its sessions.
  *
  * Codex CLI records every session as a rollout file under:
  *   ~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<timestamp>-<uuid>.jsonl
+ *   ~/.codex/archived_sessions/rollout-<timestamp>-<uuid>.jsonl
  *
  * Default home: ~/.codex. Honors $CODEX_HOME and an explicit override
  * (the ledgerLM.codexHome setting, passed in).
@@ -13,17 +14,15 @@ const path = require('path');
 
 /**
  * @param {string} [override] - ledgerLM.codexHome (a .codex home dir), optional.
- * @returns {string|null} absolute path to the sessions dir, or null.
+ * @returns {string[]} the live and the archived sessions folder, whichever exist, live first.
  */
-function getCodexSessionsDir(override) {
+function getCodexRoots(override) {
   const home = override
     || process.env.CODEX_HOME
     || path.join(process.env.USERPROFILE || process.env.HOME || '', '.codex');
-  if (!home) return null;
   // Allow the override to point either at the .codex dir or directly at sessions/.
-  if (path.basename(home) === 'sessions' && fs.existsSync(home)) return home;
-  const sessions = path.join(home, 'sessions');
-  return fs.existsSync(sessions) ? sessions : null;
+  const base = path.basename(home) === 'sessions' && fs.existsSync(home) ? path.dirname(home) : home;
+  return ['sessions', 'archived_sessions'].map((name) => path.join(base, name)).filter((dir) => fs.existsSync(dir));
 }
 
-module.exports = { getCodexSessionsDir };
+module.exports = { getCodexRoots };
