@@ -115,12 +115,17 @@ function openInMemory(file) {
 function openNative(file) {
   const DatabaseSync = nativeSqlite();
   if (!DatabaseSync) return null;
+  let db;
   try {
-    const db = new DatabaseSync(file, { readOnly: true });
+    db = new DatabaseSync(file, { readOnly: true });
     db.exec('PRAGMA busy_timeout = 1000');
     db.prepare('SELECT count(*) AS n FROM sqlite_master').get();
     return { all: (sql, params = []) => db.prepare(sql).all(...params), close: () => db.close() };
-  } catch { return null; }
+  } catch {
+    // On Windows an open handle stops the other tool from replacing or deleting its own file.
+    try { if (db) db.close(); } catch { /* never opened */ }
+    return null;
+  }
 }
 
 /** Changes whenever the database or its WAL changes. */

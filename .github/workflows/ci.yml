@@ -11,11 +11,15 @@ permissions:
 
 jobs:
   verify:
-    name: Lint, Test & Package (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    name: Lint, Test & Package (Node ${{ matrix.node }}${{ matrix.os == 'windows-latest' && ', Windows' || '' }})
+    runs-on: ${{ matrix.os }}
     strategy:
       matrix:
         node: [20, 22]
+        os: [ubuntu-latest]
+        include:
+          - node: 22
+            os: windows-latest
 
     steps:
       - name: Checkout repository
@@ -37,11 +41,11 @@ jobs:
         run: npm test
 
       - name: Package VSIX
-        if: matrix.node == 22
+        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
         run: mkdir -p dist && npm run build:vsix
 
       - name: Upload VSIX artifact
-        if: matrix.node == 22
+        if: matrix.node == 22 && matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: ledgerlm-vsix
