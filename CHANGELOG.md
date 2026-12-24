@@ -22,7 +22,7 @@ This release brings together 1.0.0 and a separate line of work on privacy, prici
 - Sessions from tools LedgerLM no longer supports, such as Gemini CLI, are removed.
 - The export command uses the period and tool shown in the dashboard.
 - **Updating no longer counts some usage twice.** This affected copied Claude Code sessions, forked Codex sessions, and Codex sessions that were archived or compressed since the last sync.
-- **"Share of my plans" adds up for All time.** Every client is now charged for the same period, so together their shares equal the plan.
+- **"Share of my plans" adds up for All time.** A plan is now charged from the first time anyone used its tool, for every client alike, so together their shares equal the plan.
 - The comparison with the period before looks only at the tool you chose.
 - A GPT model priced in the shared `models` block of your price file keeps its listed cache price in OpenCode and Savings. A model you price at 0 shows as free, not as "No price".
 - Tools, skills and sub-agents are counted once when a Claude Code session is resumed.

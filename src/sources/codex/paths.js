@@ -21,7 +21,7 @@ function getCodexRoots(override) {
     || process.env.CODEX_HOME
     || path.join(process.env.USERPROFILE || process.env.HOME || '', '.codex');
   // Allow the override to point either at the .codex dir or directly at sessions/.
-  const base = path.basename(home) === 'sessions' && fs.existsSync(home) ? path.dirname(home) : home;
+  const base = path.basename(home) === 'sessions' ? path.dirname(home) : home;
   return ['sessions', 'archived_sessions'].map((name) => path.join(base, name)).filter((dir) => fs.existsSync(dir));
 }
 

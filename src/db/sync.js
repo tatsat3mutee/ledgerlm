@@ -322,6 +322,16 @@ function dropCopies(db, sessionId, parsed) {
   parsed.hasCopies = true;
 }
 
+/** Whether a Codex session's usage is stored, under its own id or the short one of older versions. */
+function isStored(db, codexId) {
+  if (!codexId) return false;
+  return !!db.scalar('SELECT 1 FROM llm_calls WHERE session_id IN ($id, $old) LIMIT 1', { $id: 'cx:' + codexId, $old: codex.oldSessionId(`rollout--${codexId}.jsonl`) });
+}
+
+const tokensOf = (calls) => calls.reduce((a, c) => a + promptTokens(c) + (c.output || 0), 0);
+const storedTokens = (db, sessionId) => db.scalar(`SELECT COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens), 0)
+  FROM llm_calls WHERE session_id = $s`, { $s: sessionId });
+
 /** Sync one session; returns true if (re)synced, false if skipped/empty. */
 function syncSession(db, d, config) {
   const files = [d.sourcePath, ...(d.subFiles || [])];
@@ -337,9 +347,6 @@ function syncSession(db, d, config) {
     return false;
   }
 
-  // A stand-in for a source that is unreadable today must not replace what that source said before.
-  if (d.fallback && db.scalar('SELECT 1 FROM sessions WHERE session_id = $s AND source_path <> $p', { $s: d.sessionId, $p: d.sourcePath })) return false;
-
   let parsed;
   if (d._cli) parsed = copilotCli.parse(d.sourcePath, d._cli);
   else if (d.source === 'copilot') parsed = copilot.parse(d.sourcePath, d.subFiles);
@@ -350,7 +357,9 @@ function syncSession(db, d, config) {
   if (d.source === 'claudeCode') dropCopies(db, d.sessionId, parsed);
   // No usage at all can also mean an unreadable log, so what is stored stays. When everything was
   // a copy, the rows an earlier version stored for this session have to go.
-  if (!parsed.calls.length && !parsed.hasCopies) return false;
+  if (!parsed.calls.length && !parsed.hasCopies && !isStored(db, parsed.assumedParent)) return false;
+  // A stand-in for a database that is unreadable today only counts when it knows more than that database told us.
+  if (d.fallback && tokensOf(parsed.calls) <= storedTokens(db, d.sessionId)) return false;
 
   const replaceStored = (insert) => db.transaction(() => {
     removeSession(db, d.sessionId);

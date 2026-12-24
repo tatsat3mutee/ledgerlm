@@ -465,8 +465,8 @@
     if (b.dataset.act === 'showAll') {
       showAllProjects = true;
       renderClients(lastClients);
-      const next = $$('#unassignedTable tbody tr')[UNASSIGNED]; // the button is gone: carry on from the first new row
-      const input = next && next.querySelector('input');
+      // The button is gone, so carry on from the first new project. A row without a folder has no input.
+      const input = $$('#unassignedTable tbody tr').slice(UNASSIGNED).map((tr) => tr.querySelector('input')).find(Boolean);
       if (input) input.focus();
     } else if (b.dataset.act === 'assign') assignFrom(b.parentElement.querySelector('input'));
     else if (b.dataset.act === 'unassign') change('setClient', { workspace: b.dataset.ws, client: '' }, 'the client');

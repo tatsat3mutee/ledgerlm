@@ -22,7 +22,7 @@ const SOURCE = 'copilot';
 
 /**
  * Discover all Copilot sessions: chats without a folder, chats in a project, and the CLI's.
- * @param {(path:string, message:string)=>void} [onFailure] told when the CLI's sessions cannot be read
+ * @param {(path:string, message:string)=>void} [onFailure] told when the CLI's database cannot be read
  */
 function discover(onFailure = () => {}) {
   const out = getGlobalStoragePaths().flatMap((dir) => discoverIn(path.join(dir, 'debug-logs'), null));
@@ -39,12 +39,7 @@ function discover(onFailure = () => {}) {
     }
   }
   const inVsCode = new Set(out.map((d) => d.sessionId));
-  try {
-    return out.concat(cli.discover().filter((d) => !inVsCode.has(d.sessionId)));
-  } catch (err) {
-    onFailure(err.path || cli.copilotHome(), err.message);
-    return out;
-  }
+  return out.concat(cli.discover(onFailure).filter((d) => !inVsCode.has(d.sessionId)));
 }
 
 function discoverIn(debugLogsDir, workspace) {

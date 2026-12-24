@@ -21,28 +21,33 @@ function copilotHome() {
   return process.env.COPILOT_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.copilot');
 }
 
-function storeDatabase(home) {
-  const file = path.join(home, 'session-store.db');
+/** The session database and its rows per session, or null when there is none this version understands. */
+function readStore(file) {
   if (!fs.existsSync(file)) return null;
-  try {
-    const cols = columnsOf(sharedSqliteFile(file), TABLE);
-    return ['id', 'session_id', 'model', 'input_tokens', 'created_at'].every((c) => cols.includes(c)) ? { file, cols } : null;
-  } catch (err) {
-    if (err.transient) throw err; // busy: keep the stored requests, which are more exact than the event files
-    return null; // unreadable: the event files still have the usage
+  const db = sharedSqliteFile(file);
+  const cols = columnsOf(db, TABLE);
+  if (!['id', 'session_id', 'model', 'input_tokens', 'created_at'].every((c) => cols.includes(c))) return null;
+  const rows = new Map();
+  for (const r of db.all(`SELECT session_id, COUNT(*) AS n, MAX(id) AS newest FROM ${TABLE} GROUP BY session_id`)) {
+    rows.set(String(r.session_id), { n: Number(r.n), newest: Number(r.newest) || 0 });
   }
+  return { file, cols, rows };
 }
 
-function discover() {
+/** @param {(path:string, message:string)=>void} [onFailure] told when the session database cannot be read */
+function discover(onFailure = () => {}) {
   const home = copilotHome();
   const stateDir = path.join(home, 'session-state');
-  const store = storeDatabase(home);
-  const rows = new Map();
-  if (store) {
-    for (const r of sharedSqliteFile(store.file).all(`SELECT session_id, COUNT(*) AS n, MAX(id) AS newest FROM ${TABLE} GROUP BY session_id`)) {
-      rows.set(String(r.session_id), { n: Number(r.n), newest: Number(r.newest) || 0 });
-    }
+  const storeFile = path.join(home, 'session-store.db');
+  let store = null;
+  let fallback = false; // the event files stand in for an unreadable database, and can know less
+  try {
+    store = readStore(storeFile);
+  } catch (err) {
+    fallback = true;
+    onFailure(storeFile, err.message);
   }
+  const rows = store ? store.rows : new Map();
   let ids = [];
   try { ids = fs.readdirSync(stateDir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); } catch { /* no event files */ }
 
@@ -65,6 +70,7 @@ function discover() {
       subFiles: [],
       signature,
       workspace: null,
+      fallback,
       _cli: { id, events: hasEvents ? events : null, store: inStore ? store : null },
     });
   }

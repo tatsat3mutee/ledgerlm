@@ -107,7 +107,7 @@ const REPLAY_MAX_MS = 5000;
  * A forked or spawned session starts with a copy of its parent's history, usage included.
  * Copied records are written in one burst at the fork, or keep the parent's older times.
  * With the parent's file at hand only records found there are skipped; without it, the
- * whole burst is.
+ * whole burst is, and `parentId` on the filter names the session it probably came from.
  */
 function replayFilter(meta, metaTs, parentFile) {
   const parentId = meta.forked_from_id || meta.parent_thread_id
@@ -119,7 +119,7 @@ function replayFilter(meta, metaTs, parentFile) {
   try { if (file) parent = new Set(readRecords(file).map(usageIdentity).filter(Boolean)); } catch { /* as if the parent were gone */ }
   let last = forkedAt;
   let inBurst = true;
-  return (rec) => {
+  const isReplay = (rec) => {
     const at = Date.parse(rec.timestamp);
     if (!inBurst || !Number.isFinite(at)) return false;
     if (at >= forkedAt) {
@@ -129,17 +129,20 @@ function replayFilter(meta, metaTs, parentFile) {
     const id = usageIdentity(rec);
     return parent && id ? parent.has(id) : true;
   };
+  isReplay.parentId = parent ? null : String(parentId);
+  return isReplay;
 }
 
 /**
  * Parse a Codex rollout file into normalized calls.
  * @param {string} mainPath
  * @param {(sessionId:string)=>string|null} [parentFile] finds another session's rollout file
- * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, hasCopies:boolean}}
- *   `hasCopies`: usage was left out because another session has it
+ * @returns {{title:string|null, workspace:string|null, calls:Array, models:string[], firstTs:number|null, lastTs:number|null, hasCopies:boolean, assumedParent:string|null}}
+ *   `hasCopies`: usage was left out because another session's log has it
+ *   `assumedParent`: usage was left out as this session's, whose log is not there to confirm it
  */
 function parse(mainPath, parentFile) {
-  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, hasCopies: false };
+  const result = { title: null, workspace: null, calls: [], models: [], firstTs: null, lastTs: null, hasCopies: false, assumedParent: null };
   const models = new Set();
   let currentModel = null;
   let isReplay = null;
@@ -187,7 +190,9 @@ function parse(mainPath, parentFile) {
 
     const isTokenCount = rec.type === 'event_msg' && p.type === 'token_count';
     if (isReplay && isReplay(rec)) {
-      if (usageIdentity(rec)) result.hasCopies = true;
+      if (usageIdentity(rec)) {
+        if (isReplay.parentId) result.assumedParent = isReplay.parentId; else result.hasCopies = true;
+      }
       if (isTokenCount && p.info && p.info.total_token_usage) previousTotal = counters(p.info.total_token_usage);
       if (p.type === 'user_message' && !result.title) result.title = clean(p.message); // named after what it continues
       continue;

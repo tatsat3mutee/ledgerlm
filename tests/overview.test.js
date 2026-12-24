@@ -73,6 +73,14 @@ describe('charging a share of a plan', () => {
     expect(claude('Acme')).toBe(claude('Own')); // $30 each
     expect(s('Acme').from).toBe('2026-10-05');
   });
+  it('charges a plan only from the first use of its own tool', () => {
+    use('/w/own', 'copilot', 'gpt-6.2-sol', at(2026, 0, 3), 1, 'billed'); // long before Claude Code
+    const map = { '/w/acme': 'Acme', '/w/own': 'Own' };
+    const s = (client) => getStatement(db, map, { client, toTs: nov.toTs, basis: 'plan', plans: { claudeCode: 100 } });
+    const plan = (client) => s(client).items.find((i) => i.basis === 'Share of plan').cents;
+    expect(plan('Acme') + plan('Own')).toBe(Math.round(planCost(100, at(2026, 9, 5), nov.toTs) * 100));
+    expect([s('Acme').from, s('Own').from]).toEqual(['2026-10-05', '2026-01-03']);
+  });
   it('works out every client’s charge from one reading of the usage', () => {
     const map = { '/w/acme': 'Acme', '/w/own': 'Own' };
     const billing = { basis: 'plan', plans: { claudeCode: 100 }, markupPercent: 10 };

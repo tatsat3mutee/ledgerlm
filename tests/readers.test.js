@@ -13,7 +13,7 @@ const claudeCode = require('../src/sources/claudeCode/index.js');
 const codex = require('../src/sources/codex/index.js');
 const copilot = require('../src/sources/copilot/index.js');
 const cli = require('../src/sources/copilot/cli.js');
-const { getGlobalStoragePaths } = require('../src/sources/copilot/paths.js');
+const { getGlobalStoragePaths, setGlobalStorageBase } = require('../src/sources/copilot/paths.js');
 const { getCodexRoots } = require('../src/sources/codex/paths.js');
 const initSqlJs = require('sql.js');
 const zlib = require('zlib');
@@ -107,11 +107,29 @@ describe('upgrading', () => {
     expect(db.query('SELECT session_id FROM llm_calls').map((r) => r.session_id)).toEqual([FULL_ID]);
     db.close();
   });
+  const parent = '0196a1b2-aaaa-bbbb-cccc-343434343434';
+  const writeFork = () => write(`.codex/sessions/2026/12/01/${NAME}`, [
+    { timestamp: '2026-12-01T10:00:00Z', type: 'session_meta', payload: { id: 'x', cwd: '/w', forked_from_id: parent } }, usage(10)]);
+  it('keeps a Codex fork when its parent’s usage is nowhere else', async () => {
+    const fork = writeFork();
+    const db = await openStore();
+    storeOldSession(db, 'cx:121212121212', 'codex', fork);
+    await fullSync(db, {});
+    expect(countCalls(db)).toBe(1);
+    db.close();
+  });
+  it('clears a Codex fork when its parent’s log is gone but its usage is stored', async () => {
+    const fork = writeFork();
+    const db = await openStore();
+    storeOldSession(db, 'cx:343434343434', 'codex', '/gone.jsonl');
+    storeOldSession(db, 'cx:121212121212', 'codex', fork);
+    await fullSync(db, {});
+    expect(db.query('SELECT session_id FROM llm_calls').map((r) => r.session_id)).toEqual(['cx:343434343434']);
+    db.close();
+  });
   it('clears a Codex fork that only holds its parent’s history', async () => {
-    const parent = '0196a1b2-aaaa-bbbb-cccc-343434343434';
     write(`.codex/sessions/2026/12/01/rollout-2026-12-01T09-00-00-${parent}.jsonl`, [usage(10, '2026-12-01T09:00:00Z')]);
-    const fork = write(`.codex/sessions/2026/12/01/${NAME}`, [
-      { timestamp: '2026-12-01T10:00:00Z', type: 'session_meta', payload: { id: 'x', cwd: '/w', forked_from_id: parent } }, usage(10)]);
+    const fork = writeFork();
     const db = await openStore();
     storeOldSession(db, 'cx:121212121212', 'codex', fork);
     await fullSync(db, {});
@@ -187,7 +205,9 @@ describe('Codex', () => {
   it('reads and watches archived sessions when there is no sessions folder', () => {
     write(`.codex/archived_sessions/${ROLLOUT}`, [meta(0), count(5, 10, 10)]);
     expect(codex.discover().map((d) => d.sessionId)).toEqual(['cx:0196a1b2-aaaa-bbbb-cccc-121212121212']);
-    expect(getCodexRoots()).toEqual([path.join(dir, '.codex', 'archived_sessions')]);
+    const archive = path.join(dir, '.codex', 'archived_sessions');
+    expect(getCodexRoots()).toEqual([archive]);
+    expect(getCodexRoots(path.join(dir, '.codex', 'sessions'))).toEqual([archive]); // the setting may name that folder
   });
   it('reports compressed sessions this VS Code cannot open, and keeps what was stored', async () => {
     const file = write(`.codex/archived_sessions/${ROLLOUT}.zst`, [meta(0)]);
@@ -237,6 +257,18 @@ describe('Copilot', () => {
     expect(getGlobalStoragePaths()).toEqual([path.join(dir, '.config/Code/User/globalStorage/github.copilot-chat')]);
   });
 
+  it('also reads the user folder this VS Code runs from, once', () => {
+    const chat = (user, id) => write(`${user}/globalStorage/github.copilot-chat/debug-logs/${id}/main.jsonl`, [req(id, 10)]);
+    const standard = chat('.config/Code/User', 's1');
+    const custom = chat('custom/User', 's2');
+    const found = () => copilot.discover().map((d) => d.sourcePath);
+    try {
+      setGlobalStorageBase(path.join(dir, 'custom/User/globalStorage/tatsatp.ledgerlm'));
+      expect(found()).toEqual([standard, custom]);
+      setGlobalStorageBase(path.join(dir, '.config/Code/User/globalStorage/tatsatp.ledgerlm'));
+      expect(found()).toEqual([standard]);
+    } finally { setGlobalStorageBase(null); }
+  });
   it('settles when two project folders hold a log of the same chat', async () => {
     for (const hash of ['h1', 'h2']) write(`.config/Code/User/workspaceStorage/${hash}/GitHub.copilot-chat/debug-logs/s1/main.jsonl`, [req('a', 10)]);
     const db = await openStore();
@@ -335,6 +367,20 @@ describe('reading another tool’s live database', () => {
     fs.writeFileSync(file + '-wal', '');
     fs.truncateSync(file + '-wal', 300 * 1024 * 1024);
     expect(() => openSqliteFile(file, { native: false })).toThrow(/too large/);
+  });
+  it('CLI: with a database too large to read, keeps stored requests until the event files know more', async () => {
+    const store = write('.copilot/session-store.db', [{}]);
+    fs.truncateSync(store, 300 * 1024 * 1024);
+    const closed = (input) => ({ type: 'session.shutdown', timestamp: '2026-12-01T11:00:00Z', data: { modelMetrics: { 'gpt-6.2-sol': { usage: { inputTokens: input, outputTokens: 1 }, totalNanoAiu: 1 } } } });
+    const db = await openStore();
+    storeOldSession(db, 'cp:s9', 'copilot', store, 3); // 30 tokens
+    write('.copilot/session-state/s9/events.jsonl', [closed(5)]);
+    expect(await fullSync(db, {})).toMatchObject({ errors: 1, failures: [{ source: 'copilot', path: store }] });
+    expect(countCalls(db)).toBe(3);
+    write('.copilot/session-state/s9/events.jsonl', [closed(500)]);
+    await fullSync(db, {});
+    expect(db.scalar('SELECT SUM(input_tokens) FROM llm_calls')).toBe(500);
+    db.close();
   });
   it('keeps Copilot CLI’s stored requests while its database is busy', async () => {
     const store = write('.copilot/session-store.db', [{}]);

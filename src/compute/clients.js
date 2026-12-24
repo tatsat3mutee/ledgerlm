@@ -130,20 +130,25 @@ const cents = (usd) => Math.round((usd || 0) * 100);
  *
  * With `basis: 'plan'`, a tool that has a monthly plan price is charged as this client's share
  * of that price: plan cost for the period x client's usage / all usage of the tool. Without a
- * start date the period starts at the first usage of anyone, so it is the same for every client
- * and their shares add up to the plan.
+ * start date a plan's period starts when anyone first used its tool, so it is the same for every
+ * client and their shares add up to the plan.
  * @param {Array} [all] everyone's usage for the filter, when the caller already has it
  */
 function getStatement(db, map, { client, markupPercent = 0, includeEstimates = true, basis = 'api', plans, ...filter }, all = getWorkspaceBreakdown(db, filter)) {
   const rows = all.filter((r) => resolveClient(r.workspace, map) === client);
   if (!rows.length) throw new Error(`No usage for ${client} in this period.`);
-  const firstTs = filter.fromTs ?? Math.min(...(basis === 'plan' ? all : rows).map((r) => r.first_ts).filter(Number.isFinite));
+  const firstUse = (list) => Math.min(...list.map((r) => r.first_ts).filter(Number.isFinite));
+  let firstTs = filter.fromTs ?? firstUse(rows);
   const lastTs = Math.min(filter.toTs ?? Infinity, Math.floor(Date.now() / 1000));
   const share = new Map(); // tool -> plan dollars per dollar of usage
-  if (basis === 'plan' && Number.isFinite(firstTs)) {
+  if (basis === 'plan') {
     for (const [source, monthly] of Object.entries(plansFor(plans))) {
-      const used = all.reduce((a, r) => a + (r.source === source ? r.cost_usd : 0), 0);
-      if (used > 0) share.set(source, planCost(monthly, firstTs, lastTs) / used);
+      const ofTool = all.filter((r) => r.source === source);
+      const used = ofTool.reduce((a, r) => a + r.cost_usd, 0);
+      const start = filter.fromTs ?? firstUse(ofTool);
+      if (!(used > 0) || !Number.isFinite(start)) continue;
+      share.set(source, planCost(monthly, start, lastTs) / used);
+      if (rows.some((r) => r.source === source)) firstTs = Math.min(firstTs, start);
     }
   }
   const lines = new Map();

@@ -5,7 +5,7 @@
  * separate `-wal` file. Node's built-in SQLite reads both, without loading the file into
  * memory, and is used when the host has it. Otherwise the file is read into sql.js with the
  * committed WAL pages merged in; that path is limited to MAX_IN_MEMORY. A file that keeps
- * changing while it is read fails with `err.transient`, so the caller can keep what it has.
+ * changing while it is read is an error, so the caller can keep what it has.
  */
 
 const fs = require('fs');
@@ -89,7 +89,7 @@ function readStable(file) {
     const wal = readIfExists(file + '-wal');
     if (signature(file) === before) return { main, wal };
   }
-  throw Object.assign(new Error('the database changed while it was being read; it will be read at the next sync'), { transient: true, path: file });
+  throw new Error('the database changed while it was being read; it will be read at the next sync');
 }
 
 function openInMemory(file) {

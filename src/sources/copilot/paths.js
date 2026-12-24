@@ -7,14 +7,12 @@ const path = require('path');
 
 let derivedUserDir = null;
 
-/** Register the extension globalStorage path; lets us derive VS Code's user folder in containers. */
+/** Register the extension globalStorage path, which tells us the user folder of this VS Code (custom, portable or in a container). */
 function setGlobalStorageBase(globalStorageFsPath) {
-  if (globalStorageFsPath) {
-    derivedUserDir = path.dirname(path.dirname(globalStorageFsPath));
-  }
+  derivedUserDir = globalStorageFsPath ? path.dirname(path.dirname(globalStorageFsPath)) : null;
 }
 
-/** `sub` in every VS Code user folder that has it (Stable + Insiders, all OSes). */
+/** `sub` in every VS Code user folder that has it (Stable + Insiders on all OSes, and this VS Code's own). */
 function inUserDirs(...sub) {
   const home = process.env.HOME || process.env.USERPROFILE || '';
   const appdata = process.env.APPDATA;
@@ -27,10 +25,12 @@ function inUserDirs(...sub) {
     ] : []),
     path.join(home, '.config/Code/User'),
     path.join(home, '.config/Code - Insiders/User'),
+    ...(derivedUserDir ? [derivedUserDir] : []),
   ];
-  const existing = (dirs) => dirs.map((dir) => path.join(dir, ...sub)).filter((p) => fs.existsSync(p));
-  const found = existing(candidates);
-  return found.length || !derivedUserDir ? found : existing([derivedUserDir]);
+  // VS Code writes a Windows drive letter in lower case, the environment in upper case.
+  const spelling = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+  return candidates.map((dir) => path.join(dir, ...sub))
+    .filter((p, i, all) => all.findIndex((q) => spelling(q) === spelling(p)) === i && fs.existsSync(p));
 }
 
 /** Folders with one sub-folder per project that was opened. */
