@@ -246,7 +246,8 @@ function extractUserText(content) {
  * reflects what the user actually typed.
  */
 function cleanPrompt(text) {
-  const t = (text || '').trim();
+  // Claude Code marks pasted text with <pasted_content id="…"> tags; the text itself is the user's.
+  const t = (text || '').replace(/<\/?pasted_content\b[^>]*>/gi, '').trim();
   if (!t) return null;
   if (/^<(local-command|command-|ide_|system-reminder|user-prompt-submit|caveat)/i.test(t)) return null;
   return t.slice(0, 200);

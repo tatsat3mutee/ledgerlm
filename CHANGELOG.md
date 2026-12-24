@@ -32,6 +32,7 @@ This release brings together 1.0.0 and a separate line of work on privacy, prici
 - Archived Codex sessions are read when there is no `sessions` folder. Compressed ones that cannot be opened are reported instead of skipped silently.
 - Copilot chats are found even if VS Code never had a folder open.
 - Sorting sessions by cache follows the percentage shown.
+- Session titles no longer show the `<pasted_content>` tags that Claude Code puts around pasted text.
 
 ## 1.0.0
 
