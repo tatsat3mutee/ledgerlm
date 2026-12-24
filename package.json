@@ -246,7 +246,7 @@
     "test:watch": "vitest",
     "make:icon": "node scripts/make-icon.js",
     "build:vsix": "node -e \"require('fs').mkdirSync('dist',{recursive:true})\" && npx @vscode/vsce package --out dist/",
-    "install:vscode": "code --install-extension dist/ledgerlm-*.vsix --force",
+    "install:vscode": "node scripts/install-vscode.js",
     "dev:vscode": "npm run build:vsix && npm run install:vscode"
   },
   "dependencies": {
