@@ -127,6 +127,19 @@ describe('upgrading', () => {
     expect(db.query('SELECT session_id FROM llm_calls').map((r) => r.session_id)).toEqual(['cx:343434343434']);
     db.close();
   });
+  it('follows a fork of a fork to the original before clearing it', async () => {
+    const original = '0196a1b2-aaaa-bbbb-cccc-565656565656';
+    write(`.codex/sessions/2026/12/01/rollout-2026-12-01T09-00-00-${parent}.jsonl`, [
+      { timestamp: '2026-12-01T09:00:00Z', type: 'session_meta', payload: { id: parent, cwd: '/w', forked_from_id: original } }, usage(10, '2026-12-01T09:00:00Z')]);
+    const fork = writeFork();
+    const db = await openStore();
+    storeOldSession(db, 'cx:121212121212', 'codex', fork);
+    const owners = async () => { await fullSync(db, {}); return db.query('SELECT session_id FROM llm_calls').map((r) => r.session_id); };
+    expect(await owners()).toEqual(['cx:121212121212']); // the original is gone, so nothing else has this usage
+    write(`.codex/sessions/2026/12/01/rollout-2026-12-01T08-00-00-${original}.jsonl`, [usage(10, '2026-12-01T08:00:00Z')]);
+    expect(await owners()).toEqual(['cx:' + original]);
+    db.close();
+  });
   it('clears a Codex fork that only holds its parent’s history', async () => {
     write(`.codex/sessions/2026/12/01/rollout-2026-12-01T09-00-00-${parent}.jsonl`, [usage(10, '2026-12-01T09:00:00Z')]);
     const fork = writeFork();

@@ -324,7 +324,6 @@ function dropCopies(db, sessionId, parsed) {
 
 /** Whether a Codex session's usage is stored, under its own id or the short one of older versions. */
 function isStored(db, codexId) {
-  if (!codexId) return false;
   return !!db.scalar('SELECT 1 FROM llm_calls WHERE session_id IN ($id, $old) LIMIT 1', { $id: 'cx:' + codexId, $old: codex.oldSessionId(`rollout--${codexId}.jsonl`) });
 }
 
@@ -357,8 +356,9 @@ function syncSession(db, d, config) {
 
   if (d.source === 'claudeCode') dropCopies(db, d.sessionId, parsed);
   // No usage at all can also mean an unreadable log, so what is stored stays. When everything was
-  // a copy, the rows an earlier version stored for this session have to go.
-  if (!parsed.calls.length && !parsed.hasCopies && !isStored(db, parsed.assumedParent)) return false;
+  // a copy that is counted elsewhere, the rows an earlier version stored for this session have to go.
+  const isCounted = parsed.hasCopies && (!parsed.missingAncestor || isStored(db, parsed.missingAncestor));
+  if (!parsed.calls.length && !isCounted) return false;
   // A stand-in for a database that is unreadable today only counts when it knows more than that database told us.
   // An OpenCode session that already came from these JSON files never was in that database.
   const isStandIn = d.fallback && !(d.source === 'opencode' && storedPath(db, d.sessionId) === d.sourcePath);
