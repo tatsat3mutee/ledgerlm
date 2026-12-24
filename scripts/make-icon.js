@@ -1,7 +1,7 @@
 /**
  * @fileoverview Dev script: renders media/icon.png (256x256) for the Marketplace
  * listing. Uses the same artwork as media/sidebar.svg but with explicit brand
- * colors and a dark rounded background (sidebar.svg uses currentColor, which
+ * colors and a gold rounded tile (sidebar.svg uses currentColor, which
  * would rasterize black-on-transparent).
  *
  * Usage: npm run make:icon
@@ -9,13 +9,12 @@
 
 const path = require('path');
 
-// Same paths as media/sidebar.svg, recolored for a standalone icon.
-const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-  <rect x="0" y="0" width="24" height="24" rx="5" fill="#1e1e1e"/>
-  <g fill="none" stroke="#e0a86a" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="9.5" cy="13.5" r="7"/>
-    <path d="M9.5 10v7M7.4 11.6h3.1a1.6 1.6 0 0 1 0 3.2H8M7.4 14.8h3.4"/>
-    <path d="M18 3.5l.9 2.1 2.1.9-2.1.9-.9 2.1-.9-2.1-2.1-.9 2.1-.9z" fill="#e0a86a" stroke="none"/>
+// Same shapes as media/sidebar.svg, on a tile in the dashboard's gold.
+const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5.5 34 34" width="34" height="34">
+  <rect x="-5" y="-5.5" width="34" height="34" rx="7.5" fill="#e5ac6c"/>
+  <g fill="#1d1408">
+    <path d="M5.6 2h2.8a.6.6 0 0 1 .6.6V11h9.4a.6.6 0 0 1 .6.6v2.8a.6.6 0 0 1-.6.6H5.6a.6.6 0 0 1-.6-.6V2.6A.6.6 0 0 1 5.6 2z"/>
+    <rect x="5" y="18" width="14" height="3" rx=".6"/>
   </g>
 </svg>`;
 
@@ -31,8 +30,8 @@ async function main() {
   const outPath = path.join(__dirname, '..', 'media', 'icon.png');
   const SIZE = 256;
 
-  // The SVG viewBox is 24px; bump density so the rasterization is crisp at 256px.
-  await sharp(Buffer.from(ICON_SVG), { density: 72 * (SIZE / 24) })
+  // The SVG viewBox is 34px; bump density so the rasterization is crisp at 256px.
+  await sharp(Buffer.from(ICON_SVG), { density: 72 * (SIZE / 34) })
     .resize(SIZE, SIZE)
     .png()
     .toFile(outPath);

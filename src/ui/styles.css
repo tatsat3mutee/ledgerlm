@@ -1,4 +1,4 @@
-/* LedgerLM. The page follows the VS Code theme. On top of it: gold, from the logo's coin, is money
+/* LedgerLM. The page follows the VS Code theme. On top of it: gold, from the logo, is money
    spent; green is money you could save; and each of the four tools has its own colour. */
 :root {
   color-scheme: light dark;
@@ -47,7 +47,11 @@ section { margin-bottom: 40px; }
 /* top */
 .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; padding: 18px 0 12px; }
 .topbar h1 { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; }
-.mark { width: 22px; height: 22px; flex: none; color: var(--gold); }
+.mark { width: 24px; height: 24px; flex: none; fill: var(--on-gold); }
+.mark .tile { fill: var(--gold-fill); }
+/* High-contrast themes choose their own colours, so the logo uses those instead of gold. */
+body.vscode-high-contrast .mark, body.vscode-high-contrast-light .mark { fill: var(--bg); }
+body.vscode-high-contrast .mark .tile, body.vscode-high-contrast-light .mark .tile { fill: var(--text); }
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .custom-range { display: inline-flex; align-items: center; gap: 6px; }
 select, input[type="date"], input[type="search"], input[type="number"], input.client-input {
