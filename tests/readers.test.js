@@ -235,7 +235,7 @@ describe('Codex', () => {
     write(`.codex/archived_sessions/${name}`, [meta(0), count(5, 10, 10)]);
     const found = codex.discover();
     expect(found.map((d) => d.sessionId)).toEqual(['cx:0196a1b2-aaaa-bbbb-cccc-121212121212']);
-    expect(found[0].sourcePath).toContain('sessions/2026');
+    expect(found[0].sourcePath).toContain(path.join('sessions', '2026'));
   });
 });
 
