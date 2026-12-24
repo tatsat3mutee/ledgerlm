@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const { windowConds } = require('../db/queries');
 const { computeCallCost } = require('./cost');
-const { getClaudePricing, getOpenAIPricing } = require('./pricing');
+const { getClaudePricing, getModelPricing } = require('./pricing');
 const { projectName } = require('./clients');
 
 const CONTEXT_LIMIT = 100000;   // tokens of history before a fresh session pays off
@@ -35,7 +35,6 @@ const INSTRUCTION_FILES = {
   opencode: ['AGENTS.md'],
 };
 
-const pricingFor = (model, opts) => getClaudePricing(model, opts) || getOpenAIPricing(model, opts);
 const lighterModel = (model) => (getClaudePricing(model) ? 'claude-sonnet-5-6' : 'gpt-6.2-sol');
 const promptOf = (c) => c.inputFresh + c.cacheRead + c.cacheWrite;
 
@@ -172,7 +171,7 @@ function getSavings(db, opts = {}) {
   };
 
   const prices = new Map();
-  const priceOf = (model) => { if (!prices.has(model)) prices.set(model, pricingFor(model, opts)); return prices.get(model); };
+  const priceOf = (model) => { if (!prices.has(model)) prices.set(model, getModelPricing(model, opts)); return prices.get(model); };
   eachCall(db, opts, (row) => {
     spend += row.cost_usd;
     const pricing = priceOf(row.model);

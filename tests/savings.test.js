@@ -105,6 +105,20 @@ describe('getSavings', () => {
   });
 });
 
+describe('your own prices', () => {
+  it('uses the listed cache price of a GPT model priced in the shared block', () => {
+    const file = path.join(dir, 'prices.json');
+    fs.writeFileSync(file, JSON.stringify({ models: { 'gpt-6.2-sol': { input: 4, output: 20 } } }));
+    const opts = { pricingOverridePath: file };
+    // 200K tokens read from cache, 100K more than needed, at $0.10 per 1M.
+    const call = priceCall('codex', { model: 'gpt-6.2-sol', inputFresh: 0, cacheRead: 200000, cacheWrite: 0, output: 5000 }, opts);
+    db.run("INSERT INTO sessions (session_id, source, workspace, total_calls, output_tokens) VALUES ('g', 'opencode', '/none', 9, 50000)");
+    db.run(`INSERT INTO llm_calls (session_id, source, ts, model, cache_read_tokens, output_tokens, cost_usd, cost_status)
+      VALUES ('g', 'opencode', 1000, 'gpt-6.2-sol', 200000, 5000, $c, 'estimate')`, { $c: call.cost });
+    expect(found(getSavings(db, opts), 'context').usd).toBeCloseTo(0.01, 9);
+  });
+});
+
 describe('readInstructionFile', () => {
   it('finds the biggest sections and repeated lines, ignoring # inside code', () => {
     const f = path.join(dir, 'A.md');

@@ -144,6 +144,20 @@ function getOpenAIPricing(modelId, opts = {}) {
   return lookup(table, [raw, id, id.replace(/-\d{4}-\d{2}-\d{2}$/, '')]);
 }
 
+/**
+ * Price of a model whose provider is not known from the tool, as in OpenCode. The shared
+ * `models` block of a price file puts a model in both tables, but only its own provider's
+ * table also lists its cache prices, so that one decides.
+ * @param {string} modelId
+ * @param {{pricingOverridePath?:string}} [opts]
+ */
+function getModelPricing(modelId, opts = {}) {
+  const claude = getClaudePricing(modelId, opts);
+  const isOpenAI = claude && !claudeTable.models[claude.model] && openaiTable.models[claude.model];
+  if (claude && !isOpenAI) return claude;
+  return getOpenAIPricing(modelId, opts) || claude;
+}
+
 /** Pricing provenance for docs/diagnostics. */
 const PRICING_META = { claude: claudeTable._meta, openai: openaiTable._meta };
 
@@ -161,4 +175,4 @@ function pricingSignature({ cacheWriteTtl, pricingOverridePath } = {}) {
     .digest('hex');
 }
 
-module.exports = { getClaudePricing, getOpenAIPricing, normalizeClaudeId, loadPricingOverrides, pricingSignature, PRICING_META };
+module.exports = { getClaudePricing, getOpenAIPricing, getModelPricing, normalizeClaudeId, loadPricingOverrides, pricingSignature, PRICING_META };

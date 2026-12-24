@@ -108,7 +108,8 @@ const SESSION_SORTS = {
   title: "LOWER(COALESCE(s.title, ''))",
   workspace: "LOWER(COALESCE(s.workspace, ''))",
   tokens: '(agg.input_tokens + agg.cache_read_tokens + agg.cache_write_tokens + agg.output_tokens)',
-  cache: 'CASE WHEN (agg.input_tokens + agg.cache_read_tokens) > 0 THEN agg.cache_read_tokens * 1.0 / (agg.input_tokens + agg.cache_read_tokens) ELSE 0 END',
+  // The same share of the prompt as the percentage in the table (fromCache in ui/app.js).
+  cache: 'COALESCE(agg.cache_read_tokens * 1.0 / NULLIF(agg.input_tokens + agg.cache_read_tokens + agg.cache_write_tokens, 0), 0)',
 };
 
 /** FROM clause: in-window per-session aggregates joined to session metadata. */
