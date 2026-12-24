@@ -310,7 +310,7 @@ describe('OpenCode databases', () => {
     db.close();
     return file;
   }
-  const writeJson = (id, input) => write(`.local/share/opencode/storage/session/message/${id}/m1.json`, [{ role: 'assistant', modelID: 'claude-opus-5-6', cost: 1, tokens: { input, output: 1 }, time: { created: 1796119200000 } }]);
+  const writeJson = (id, input, cost = 1) => write(`.local/share/opencode/storage/session/message/${id}/m1.json`, [{ role: 'assistant', modelID: 'claude-opus-5-6', cost, tokens: { input, output: 1 }, time: { created: 1796119200000 } }]);
   const stored = (db) => db.query('SELECT session_id, input_tokens FROM sessions ORDER BY session_id').map((r) => [r.session_id, r.input_tokens]);
 
   it('reports one unreadable database and still reads the rest', async () => {
@@ -322,6 +322,19 @@ describe('OpenCode databases', () => {
     const result = await fullSync(db, {});
     expect(result).toMatchObject({ errors: 1, failures: [{ source: 'opencode', path: bad }] });
     expect(stored(db)).toEqual([['oc:good', 100], ['oc:older', 50]]);
+    db.close();
+  });
+  it('gives a JSON session its new price while an unrelated database cannot be read', async () => {
+    const prices = path.join(dir, 'prices.json');
+    const setPrice = (input) => fs.writeFileSync(prices, JSON.stringify({ claude: { models: { 'claude-opus-5-6': { input, output: 0 } } } }));
+    fs.writeFileSync(await writeDatabase('opencode.db', 'bad'), 'this is not a database, however long it goes on for');
+    writeJson('older', 1000, 0);
+    const db = await openStore();
+    const cost = async () => { await fullSync(db, { pricingOverridePath: prices }); return db.scalar('SELECT cost_usd FROM llm_calls'); };
+    setPrice(1);
+    expect(await cost()).toBeCloseTo(0.001, 8);
+    setPrice(2);
+    expect(await cost()).toBeCloseTo(0.002, 8);
     db.close();
   });
   it('keeps what a database said when it cannot be read later, instead of an old JSON copy', async () => {

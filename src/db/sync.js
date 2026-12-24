@@ -331,6 +331,7 @@ function isStored(db, codexId) {
 const tokensOf = (calls) => calls.reduce((a, c) => a + promptTokens(c) + (c.output || 0), 0);
 const storedTokens = (db, sessionId) => db.scalar(`SELECT COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens + output_tokens), 0)
   FROM llm_calls WHERE session_id = $s`, { $s: sessionId });
+const storedPath = (db, sessionId) => db.scalar('SELECT source_path FROM sessions WHERE session_id = $s', { $s: sessionId });
 
 /** Sync one session; returns true if (re)synced, false if skipped/empty. */
 function syncSession(db, d, config) {
@@ -359,7 +360,9 @@ function syncSession(db, d, config) {
   // a copy, the rows an earlier version stored for this session have to go.
   if (!parsed.calls.length && !parsed.hasCopies && !isStored(db, parsed.assumedParent)) return false;
   // A stand-in for a database that is unreadable today only counts when it knows more than that database told us.
-  if (d.fallback && tokensOf(parsed.calls) <= storedTokens(db, d.sessionId)) return false;
+  // An OpenCode session that already came from these JSON files never was in that database.
+  const isStandIn = d.fallback && !(d.source === 'opencode' && storedPath(db, d.sessionId) === d.sourcePath);
+  if (isStandIn && tokensOf(parsed.calls) <= storedTokens(db, d.sessionId)) return false;
 
   const replaceStored = (insert) => db.transaction(() => {
     removeSession(db, d.sessionId);
